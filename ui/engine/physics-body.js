@@ -5,7 +5,7 @@
 //   memory(...)       where a memory sits (default: a small cluster around its project)
 //   ring, frame, core, satR, sectors
 // Same contract as body.js, plus the optional hooks overview.js looks for (projectRuns, projectPath, focus...).
-import { countLine } from './label-words.js';
+import { WORDS, countLine } from './label-words.js';
 import { BRAIN_C } from './brain-layout.js';
 import { constellationGroups, starIndex, nameShown } from './cosmos-layout.js';
 import { seatAt, seatOrder, projectSize, clusterOffset, compactCurve, hash01, leapOf, COMPACT_S, TAU } from './physics-layout.js';
@@ -16,7 +16,7 @@ const LEVEL_COL = { ok: '#7fd8ff', warm: '#ffd08a', full: '#ff8a7a' };
 const SCRATCH_HUE = '#8f9bb0';
 const C = BRAIN_C;
 
-export function createPhysicsBody(THREE, look, { U, glowMap, lite = false, camera = null, labelHost = null, viewport = null, words } = {}) {
+export function createPhysicsBody(THREE, look, { U, glowMap, lite = false, camera = null, labelHost = null, viewport = null, words = () => WORDS } = {}) {
   const root = new THREE.Group(), core = new THREE.Group(); root.add(core); core.position.set(C.x, C.y, C.z);
   const lin = linear(THREE), col = new THREE.Color(), tmp = new THREE.Vector3(), at = {};
   const mats = [], geos = [];
@@ -35,7 +35,7 @@ export function createPhysicsBody(THREE, look, { U, glowMap, lite = false, camer
     while (sectorLabels.length < sectors.length) sectorLabels.push({ el: makeLabel('mc-branch') });
     while (sectorLabels.length > sectors.length) sectorLabels.pop().el.remove();
     items.forEach((h, k) => {
-      const L = labels[k]; L.name.textContent = h.label; L.count.textContent = h.countText = countLine(h, words?.());
+      const L = labels[k]; L.name.textContent = h.scratch ? words().scratch : h.label; L.count.textContent = h.countText = countLine(h, words());
       L.el.style.color = h.hue; L.el.classList.toggle('mc-empty', h.empty); L.el.classList.toggle('mc-missing', !!h.missing);
     });
     sectors.forEach((S, i) => { sectorLabels[i].el.textContent = S.name; sectorLabels[i].el.title = S.path; });
@@ -182,7 +182,7 @@ export function createPhysicsBody(THREE, look, { U, glowMap, lite = false, camer
     const o = -(look.ring.r + 12), s = project(C.x + right.x * o, C.y + look.ring.y, C.z + right.z * o);
     if (!s) { ctxEl.style.display = 'none'; return; }
     ctxEl.style.display = 'block'; ctxEl.style.top = s.y + 'px'; ctxEl.style.transform = 'translate(-100%,-50%)'; ctxEl.style.color = '#' + ringCol.getHexString();
-    const text = contextText(ctx, shown) + (ctx && compT >= 0 ? ' · COMPACTED' : '');
+    const text = contextText(ctx, shown, words()) + (ctx && compT >= 0 ? ` · ${words().compacted}` : '');
     if (text !== ctxText) { ctxEl.textContent = text; ctxText = text; ctxW = ctxEl.offsetWidth; }
     ctxEl.style.left = Math.max(ctxW + 8, s.x) + 'px';            // never cut by the edge of a narrow view
   }

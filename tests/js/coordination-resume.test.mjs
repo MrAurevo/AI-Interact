@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { canResume, closeMessage, closingOf, composeResume, heldBy, levelsAbove, newResume, resumeMessages, resumeName, resumeProblems, risksOf, sizeOf, ticksOf } from '../../ui/coordination/resume.js';
+import { canResume, closeMessage as closeIn, closingOf, composeResume, heldBy, levelsAbove, newResume, resumeMessages as messagesIn, resumeName, resumeProblems, risksOf, sizeOf, ticksOf } from '../../ui/coordination/resume.js';
 import { cardsOf, messagesOf } from '../../ui/coordination/board-model.js';
 import { STRINGS } from '../../ui/i18n.js';
+
+const closeMessage = (card, snap) => closeIn(card, snap, 'fr'), resumeMessages = (draft, card, name) => messagesIn(draft, card, name, 'fr');
 
 const NOW = new Date(2026, 11, 26, 15, 42).getTime();
 const mate = (name, state, over = {}) => ({ key: name.toUpperCase().replace(' ', '-'), name, role: null, lead: false, reviewer: false, state, from: 'lots', done: 0, total: 0, mission: null, report: null, resume: null, replaces: null, reportState: null, reportMs: null, note: null, ...over });
@@ -13,7 +15,7 @@ const folder = (over = {}) => ({ key: 'k1', project: 'p1', base: 'project', sub:
   lots: [lot('1', ['CODEX'], 'validated'), lot('2', ['GEMINI'], 'blocked', { files: 'src/ui/' }), lot('3', ['CLAUDE'], 'waiting', { depends: '1, 2' })], files: files('REGLES.md', 'TASKS.md', 'LOCKS.json', 'MISSION-GEMINI.md', 'RETOUR-GEMINI.md', 'MISSION-CODEX.md'), ...over });
 const snap = (f = folder(), over = {}) => ({ config: { root: 'D:\\C', ownerName: 'Sam', projects: [{ id: 'p1', label: 'One', path: 'D:\\Une été', prefixes: [], private: false }] }, agents: [], folders: [f], missions: [], reservations: [{ owner: 'Gemini', include: ['src/ui/'], exclude: [], mission: 'AB-1', state: 'ok' }, { owner: 'Codex', include: ['x'], exclude: [], mission: 'ZZ-1', state: 'ok' }], ...over });
 const card = (s) => cardsOf(s)[0];
-const write = (draft, s = snap()) => composeResume({ ...newResume(), ...draft }, card(s), s, { now: NOW, ownerName: 'Sam', root: 'D:\\C' });
+const write = (draft, s = snap()) => composeResume({ ...newResume(), ...draft }, card(s), s, { now: NOW, ownerName: 'Sam', root: 'D:\\C', lang: 'fr' });
 
 test('going on: what is finished is not to be done again, what is unknown is said, every path is in full', () => {
   const t = write({});
@@ -140,4 +142,15 @@ test('every reason, result and error has its words in both languages', () => {
     ...['held', 'lots', 'here'].map((k) => `r.risk.${k}`), ...['lots', 'reports', 'stuck', 'owner', 'held', 'agree', 'sum'].map((k) => `k.${k}`), 'b.msg.replaced', 'b.msg.close', 'b.tab.closing', 'r.needFrom', 'r.needTo', 'r.sameTo', 'r.needStopped', 'r.stale'];
   for (const l of ['en', 'fr']) for (const k of keys) assert.ok(STRINGS[l][`coord.${k}`], `${l} ${k}`);
   assert.equal(heldBy({ id: '' }, { reservations: [{ owner: 'a', mission: null, include: [] }] }).length, 0);
+});
+
+test('English: the takeover document and its messages', () => {
+  const s = snap(), c = card(s), en = (d, x = s) => composeResume({ ...newResume(), ...d }, card(x), x, { now: NOW, ownerName: 'Sam', root: 'D:\\C', lang: 'en' });
+  const t = en({}), r = en({ from: 'GEMINI', to: 'Muse', stopped: false, level: 'advanced' }), lead = en({ from: 'CLAUDE', to: 'Muse', stopped: true });
+  assert.match(t, /^# AB-1 \| Takeover\n/); assert.match(t, /1 of 3 tasks finished/); assert.match(t, /- Task 1, Work 1 \(Codex; validated\)/);
+  assert.match(r, /^# AB-1 \| Takeover by Muse, replacing Gemini\n/); assert.match(r, /its files stay reserved/); assert.match(r, /RETOUR-MUSE\.md\nFirst line/);
+  assert.match(lead, /as the lead of the whole mission/); assert.match(lead, /Sam confirms that Claude no longer works/);
+  for (const x of [t, r, lead]) assert.doesNotMatch(x.replaceAll('Une été', ''), /[àâçèéêëîïôùûœ«»]| [:;] |undefined|null|\[object|\b(?:tâche|pilote|aucun|les|une)\b/i);
+  assert.deepEqual(messagesIn({ ...newResume(), from: 'GEMINI', to: 'Muse' }, c, 'REPRISE-MUSE.md', 'en').map((m) => m.text.split('\n')[0]), ['You take over the mission from Gemini. Read:', 'Gemini is replaced by Muse. Update who is in charge. Read:']);
+  assert.match(closeIn(c, s, 'en').text, /^Check that everything is finished, then close the mission\. Read:\n/);
 });

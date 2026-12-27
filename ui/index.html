@@ -26,8 +26,8 @@
   <div class="tool-title" data-tauri-drag-region>AI-Interact</div>
   <span id="brainState" class="mc-pill is-off" role="status" data-i18n-title="pill.offTitle"><i aria-hidden="true"></i><span id="brainText" data-i18n="pill.off">Not connected</span></span>
   <span id="appVersion" class="mc-version" data-tauri-drag-region hidden></span>
-  <div class="mc-top" role="toolbar" aria-label="Actions">
-    <div class="mc-seg" role="group" aria-label="View">
+  <div class="mc-top" role="toolbar" data-i18n-aria="top.actions" aria-label="Actions">
+    <div class="mc-seg" role="group" data-i18n-aria="top.view" aria-label="View">
       <button type="button" class="mc-segbtn is-on" id="btnBrain" aria-pressed="true" data-i18n="btn.brain" data-i18n-title="btn.brainTitle">Brain</button>
       <button type="button" class="mc-segbtn" id="btnFlat" aria-pressed="false" data-i18n="btn.flat" data-i18n-title="btn.flatTitle">Map</button>
       <button type="button" class="mc-segbtn" id="btnFaces" aria-pressed="false" data-i18n="btn.faces" data-i18n-title="btn.facesTitle">Faces</button>
@@ -49,31 +49,31 @@
         <hr>
         <button type="button" role="menuitem" id="btnHooks" disabled>Hooks…</button>
         <button type="button" role="menuitem" id="btnBackfill" data-i18n="menu.backfill">Re-run catch-up</button>
-        <button type="button" role="menuitem" id="btnCompact" title="Or double-click the map background" data-i18n="menu.compact">Compact mode</button>
+        <button type="button" role="menuitem" id="btnCompact" data-i18n-title="map.compactTitle" title="Or double-click the map background" data-i18n="menu.compact">Compact mode</button>
       </div>
     </div>
   </div>
-  <div class="win-controls text" role="group" aria-label="Window">
-    <button type="button" class="win-btn" id="winMin" data-i18n-title="win.min" data-i18n-aria="win.min" title="Minimize" aria-label="Minimize">min</button>
-    <button type="button" class="win-btn" id="winMax" data-i18n-title="win.max" data-i18n-aria="win.max" title="Maximize" aria-label="Maximize">max</button>
-    <button type="button" class="win-btn win-close" id="winClose" data-i18n-title="win.close" data-i18n-aria="win.close" title="Close" aria-label="Close">close</button>
+  <div class="win-controls text" role="group" data-i18n-aria="top.window" aria-label="Window">
+    <button type="button" class="win-btn" id="winMin" data-i18n-title="win.min" data-i18n-aria="win.min" title="Minimize" aria-label="Minimize" data-i18n="win.minWord">min</button>
+    <button type="button" class="win-btn" id="winMax" data-i18n-title="win.max" data-i18n-aria="win.max" title="Maximize" aria-label="Maximize" data-i18n="win.maxWord">max</button>
+    <button type="button" class="win-btn win-close" id="winClose" data-i18n-title="win.close" data-i18n-aria="win.close" title="Close" aria-label="Close" data-i18n="win.closeWord">close</button>
   </div>
 </header>
 
 <main class="shell mc-shell">
-  <section class="mc-map" id="mapSection" data-mood="rest" aria-label="Overview: code tree, brain, memory spine (double-click the background: compact mode)">
+  <section class="mc-map" id="mapSection" data-mood="rest" data-i18n-aria="map.aria" aria-label="Overview: code tree, brain, memory spine (double-click the background: compact mode)">
     <canvas id="gl"></canvas>
     <div class="mc-glow" aria-hidden="true"></div>
-    <div class="fb-board" id="facesBoard" aria-label="Faces board: drag a face to place it" hidden></div>
+    <div class="fb-board" id="facesBoard" data-i18n-aria="map.facesAria" aria-label="Faces board: drag a face to place it" hidden></div>
     <div class="fm-board" id="flatBoard" hidden></div>
     <div class="cb-host" id="coordBoard" data-i18n-aria="coord.board" aria-label="Coordination" hidden></div>
     <div class="mc-mood" id="mood" role="status" aria-live="polite"><i aria-hidden="true"></i><span id="moodText" data-i18n="mood.rest">Resting</span></div>
     <p class="mc-maphint" id="mapHint" hidden><span id="mapHintText"></span> <button type="button" class="mc-btn mc-empty-add" id="btnEmptyAdd" hidden data-i18n="code.addFolder">Add a code folder</button><button type="button" class="mc-btn mc-hint-ok" id="btnHintOk" data-i18n="hint.close">Got it</button></p>
     <div class="mc-mapbar">
-      <button type="button" class="mc-btn is-accent" id="btnOverview" title="Or press Esc (with no selection)" hidden data-i18n="map.overview">← Overview</button>
-      <span id="mapStats">loading…</span>
+      <button type="button" class="mc-btn is-accent" id="btnOverview" data-i18n-title="map.overviewTitle" title="Or press Esc (with no selection)" hidden data-i18n="map.overview">← Overview</button>
+      <span id="mapStats" data-i18n="map.loading">loading…</span>
       <label class="mc-check" id="labelsAllWrap" hidden><input type="checkbox" id="labelsAll"> <span data-i18n="map.labels">all labels</span></label>
-      <button type="button" class="mc-btn" id="btnRecenter" title="Or press Esc" data-i18n="map.recenter">Recenter</button>
+      <button type="button" class="mc-btn" id="btnRecenter" data-i18n-title="map.recenterTitle" title="Or press Esc" data-i18n="map.recenter">Recenter</button>
     </div>
     <button type="button" class="mc-side-toggle" id="btnSide" aria-controls="sidePanel" aria-expanded="true">›</button>
     <div class="mc-recap" id="recap" role="status" hidden>
@@ -83,8 +83,8 @@
     <button type="button" class="mc-btn mc-zen-exit" id="btnZenExit" data-i18n="btn.zenExit" hidden>Leave Zen (Esc)</button>
   </section>
 
-  <aside class="mc-panel" id="sidePanel" aria-label="Column">
-    <div class="mc-tabs" role="tablist" aria-label="Column">
+  <aside class="mc-panel" id="sidePanel" data-i18n-aria="top.column" aria-label="Column">
+    <div class="mc-tabs" role="tablist" data-i18n-aria="top.column" aria-label="Column">
       <button type="button" class="mc-tab is-on" role="tab" id="tabActivity" data-tab="activity" aria-selected="true" aria-controls="paneActivity" data-i18n="tab.activity">Activity</button>
       <button type="button" class="mc-tab" role="tab" id="tabMemory" data-tab="memory" aria-selected="false" aria-controls="paneMemory" data-i18n="tab.memory">Memory</button>
       <button type="button" class="mc-tab" role="tab" id="tabCode" data-tab="code" aria-selected="false" aria-controls="paneCode" data-i18n="tab.code">Code</button>

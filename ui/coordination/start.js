@@ -1,7 +1,8 @@
 // "Start a coordination": the draft of a mission for several AIs, the suggested level and the first message for the lead AI.
 // Pure (no DOM), tested by tests/js/coordination-start.test.mjs. Nothing here creates a file: the lead AI does, once the owner
-// has pasted the message. The message is in French, like the hand-off text (frame-fr.js).
-import { SIZE_WORDS, START_FR as F } from './frame-fr.js';
+// has pasted the message. The message is in the language of the app (frame-en.js, frame-fr.js).
+import { frameOf } from './frame-en.js';
+import { SIZE_WORDS } from './frame-fr.js';
 
 export const LEVELS = ['simple', 'standard', 'advanced'];
 /** Offered by name; any other AI is typed in. None is tied to a vendor or needs to be installed. */
@@ -82,34 +83,35 @@ export function problems(draft) {
   return out;
 }
 
-const listed = (names) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} ${F.and} ${names.at(-1)}`);
+const listed = (F, names) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} ${F.and} ${names.at(-1)}`);
 
-function documents(level, others) {
-  const each = others.flatMap((m) => { const f = fileName(m.name) || 'IA', n = line(m.name) || F.other; return [[`MISSION-${f}.md`, F.brief(n)], [`RETOUR-${f}.md`, F.back(n)]]; });
+function documents(F, level, others) {
+  const each = others.flatMap((m) => { const f = fileName(m.name) || F.ai, n = line(m.name) || F.other; return [[`MISSION-${f}.md`, F.brief(n)], [`RETOUR-${f}.md`, F.back(n)]]; });
   const own = level === 'simple' ? [['MISSION.md', F.mission]] : [['REGLES.md', F.rules], ['TASKS.md', F.tasks], ['LOCKS.json', F.locks]];
-  return [...own, ...each, ...(level === 'simple' ? [] : [['BILAN.md', F.report]])].map(([n, what]) => `- ${n} : ${what}`)
+  return [...own, ...each, ...(level === 'simple' ? [] : [['BILAN.md', F.report]])].map(([n, what]) => `- ${n}${F.colon}${what}`)
     .concat(level === 'advanced' ? [`- ${F.extra}`] : []);
 }
 
-/** The whole first message. `root`: the folder of the central follow-up, when one is set up. A missing field shows as such. */
-export function composeStart(draft, { ownerName = '', root = '' } = {}) {
+/** The whole first message. `root`: the folder of the central follow-up, when one is set up; `lang`: the language of the app. A missing field shows as such. */
+export function composeStart(draft, { ownerName = '', root = '', lang = 'en' } = {}) {
+  const F = frameOf(lang).START;
   const lead = draft.team.find((m) => m.id === draft.lead) ?? draft.team[0], others = draft.team.filter((m) => m !== lead);
   const nameOf = (m) => line(m.name) || F.other, level = levelOf(draft), path = cleanPath(draft.path) || F.todo;
   const folder = join(path, 'AI-Coordination'), central = cleanPath(root), owner = line(ownerName);
   const bullets = (list) => list.map((x) => `- ${x}`), block = (title, text) => (clean(text) ? ['', title, clean(text)] : []);
-  const steps = F.steps({ folder, sub: join(folder, '[identifiant]'), central: central && join(central, 'TASKS.md') });
+  const steps = F.steps({ folder, sub: join(folder, F.id), central: central && join(central, 'TASKS.md') });
   return [
     F.you(nameOf(lead)),
     '', F.project, line(draft.name) || F.todo, path,
     '', `${F.request}${owner ? ` (${owner})` : ''}`, clean(draft.what) || F.todo,
-    '', F.team, ...[lead, ...others].map((m) => `- ${nameOf(m)} : ${m === lead ? `${F.lead}${line(m.role) ? `, ${line(m.role)}` : ''}` : line(m.role) || F.free}`),
+    '', F.team, ...[lead, ...others].map((m) => `- ${nameOf(m)}${F.colon}${m === lead ? `${F.lead}${line(m.role) ? `, ${line(m.role)}` : ''}` : line(m.role) || F.free}`),
     ...block(F.notes, draft.notes), ...block(F.limits, draft.limits), ...block(F.checks, draft.checks),
-    '', `${F.level} : ${F.levels[level][0]}`, F.levels[level][1], F.docs, ...documents(level, others),
+    '', `${F.level}${F.colon}${F.levels[level][0]}`, F.levels[level][1], F.docs, ...documents(F, level, others),
     '', F.before, ...steps.map((s, i) => `${i + 1}. ${s}`),
-    ...others.map((m) => `   ${F.short}\n   ${join(folder, `MISSION-${fileName(m.name) || 'IA'}.md`)}`),
+    ...others.map((m) => `   ${F.short}\n   ${join(folder, `MISSION-${fileName(m.name) || F.ai}.md`)}`),
     '', F.during, ...bullets(F.duringLines), '', F.safety, ...bullets(F.safetyLines), '', F.end, ...bullets(F.endLines),
     ...(central ? ['', F.full(join(central, 'BINOME.md'))] : []),
     // The team comes last, on purpose: it is what the AI has read most recently when it starts.
-    '', F.start, F.you(nameOf(lead)), ...(others.length ? [F.withWhom(listed(others.map(nameOf)))] : []),
+    '', F.start, F.you(nameOf(lead)), ...(others.length ? [F.withWhom(listed(F, others.map(nameOf)))] : []),
   ].join('\n');
 }

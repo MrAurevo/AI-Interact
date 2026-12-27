@@ -14,7 +14,7 @@ import { normNames, EFFECTS_KEY, isReduced, markEffects } from './settings-view.
 import { createMyRules } from './rules-panel.js';
 import { notifyWaiting, notifyContext, notifyCoordination } from './faces/notify.js';
 import { notifyDanger } from './danger.js';
-import { createT, labelWords, LANG_KEY } from './i18n.js';
+import { createT, applyStrings, labelWords, localGraph, normLang, LANG_KEY } from './i18n.js';
 
 const T = window.__TAURI__;
 const invoke = (cmd, args) => T.core.invoke(cmd, args);
@@ -23,8 +23,8 @@ const $ = (id) => document.getElementById(id);
 const norm = (p) => String(p ?? '').replace(/\\/g, '/').toLowerCase();
 const PENDING_MS = 10000;
 /** The language chosen in the full window (same storage); English without one. */
-const readT = () => { try { return createT(localStorage.getItem(LANG_KEY)); } catch { return createT('en'); } };
-let t = readT();
+const readLang = () => { try { return normLang(localStorage.getItem(LANG_KEY)); } catch { return 'en'; } };
+let t = createT(readLang());
 
 const state = {
   graph: { nodes: [], edges: [], projects: [], claudeMd: [], sessions: [], spine: [] },
@@ -55,7 +55,7 @@ function pushSpine() {
 }
 
 function applyGraph(g) {
-  state.graph = g;
+  state.graph = localGraph(g, t);
   state.ringByNorm = new Map(g.claudeMd.map((p) => [norm(p), p]));
   pushSpine();
   if (!$('projects').hidden) renderProjects();
@@ -102,11 +102,11 @@ function renderProjects() {
     return label;
   });
   const title = document.createElement('h2');
-  title.textContent = 'Projects shown';
+  title.textContent = t('compact.shown');
   if (!rows.length) {
     const empty = document.createElement('p');
     empty.className = 'mc-cempty';
-    empty.textContent = 'no projects';
+    empty.textContent = t('compact.none');
     rows.push(empty);
   }
   box.replaceChildren(title, ...rows);
@@ -165,9 +165,24 @@ function pressFace(e, id, win) {
   addEventListener('mousemove', move); addEventListener('mouseup', up);
 }
 
+let feedOn = false;
 function setBrain(online) {
-  $('brain').classList.toggle('is-off', !online);
-  $('brain').title = online ? 'live feed on' : 'live feed off';
+  feedOn = !!online;
+  $('brain').classList.toggle('is-off', !feedOn);
+  $('brain').title = t(feedOn ? 'compact.feedOn' : 'compact.feedOff');
+}
+
+/** The corner button names the mode it leads to. */
+const cornerLabel = () => t(mode === 'brain' ? 'compact.faces' : 'compact.brain');
+/** The words of the page itself, in the language chosen in the full window. */
+function applyLang() {
+  const lang = readLang();
+  t = createT(lang);
+  document.documentElement.lang = lang;
+  applyStrings(document, t);
+  $('btnCorner').textContent = cornerLabel();
+  setBrain(feedOn);
+  if (!$('projects').hidden) renderProjects();
 }
 
 // ------------------------------------------------------------------ corner modes
@@ -239,7 +254,7 @@ async function setCornerMode(next) {
   const m = next === 'brain' ? 'brain' : 'faces';
   const was = mode;
   mode = m;
-  $('btnCorner').textContent = m === 'faces' ? 'Brain' : 'Faces';
+  $('btnCorner').textContent = cornerLabel();
   $('map').dataset.mode = m;
   if (m === was) { if (m === 'faces') drawFaces(); return; }
   const seq = ++modeSeq;
@@ -275,7 +290,8 @@ async function start() {
     runTool: (toolId, folder) => invoke('run_tool', { toolId, scope: 'project', session: null, folder }),
   }, { t: () => t });
   applyEffects();
-  window.addEventListener('storage', (e) => { if (e.key === EFFECTS_KEY) applyEffects(); if (e.key === LANG_KEY) { t = readT(); ov?.setWords(labelWords(t)); drawFaces(); } });
+  applyLang();
+  window.addEventListener('storage', (e) => { if (e.key === EFFECTS_KEY) applyEffects(); if (e.key === LANG_KEY) { applyLang(); ov?.setWords(labelWords(t)); if (state.graph) applyGraph(state.graph); drawFaces(); } });
   setInterval(() => { if (faceList.some((s) => s.state === 'wait') || card.isOpen) drawFaces(); }, 1000);   // wait timers
   bindWindow();
   state.treeEventSeen = false;   // a mem://tree already received is newer than a get_tree still in flight

@@ -16,6 +16,7 @@
 import { vertebraShape, cordPoints, tailEnd, tiltPoint, untiltPoint, PARTS, PART_CORD, PART_HIPPO, spineLabelBudget, topByPriority } from './spine-layout.js';
 import { layoutLabels } from './label-layout.js';
 import { contextText, levelOf } from './context-meter.js';
+import { WORDS } from './label-words.js';
 import { hippoPoints, fornixPoints, hippoRadius, beadSlot } from './hippo-layout.js';
 import { BRAIN_C, BRAIN_HUB, brainSurface } from './brain-layout.js';
 import { createMascot } from './mascot.js';
@@ -57,7 +58,7 @@ export function releaseAfterUpload(geo) {
   return geo;
 }
 
-export function createBody(THREE, { pxRatio = 1, glowMap, lite = false, mascot: initialMascot = null, camera = null, labelHost = null, viewport = null }) {   // lite: compact view, about a third of the strands
+export function createBody(THREE, { pxRatio = 1, glowMap, lite = false, mascot: initialMascot = null, camera = null, labelHost = null, viewport = null, words = () => WORDS }) {   // lite: compact view, about a third of the strands
   const root = new THREE.Group();
   const V3 = (p) => new THREE.Vector3(p.x, p.y, p.z);
 
@@ -498,7 +499,7 @@ export function createBody(THREE, { pxRatio = 1, glowMap, lite = false, mascot: 
       if (!s) ctxEl.style.display = 'none';
       else {
         ctxEl.style.display = 'block'; ctxEl.style.left = s.x + 'px'; ctxEl.style.top = s.y + 'px';
-        const text = contextText(ctxState) + (ctxState && ctxShockT >= 0 && ctxShockT < 2.5 ? ' · COMPACTED' : '');
+        const text = contextText(ctxState, ctxState?.fill, words()) + (ctxState && ctxShockT >= 0 && ctxShockT < 2.5 ? ` · ${words().compacted}` : '');
         if (text !== lastCtxText) { ctxEl.textContent = text; lastCtxText = text; }
         ctxEl.style.color = ctxState && ctxState.certain !== false ? CTX_COL[levelOf(ctxState.fill)] : '#8fa6bf';
       }

@@ -16,6 +16,8 @@
 //   contextText(m.current(), shownFill) -> 'CONTEXT · 43 % · 86k / 200k' (exact), 'CONTEXT · 211k' (exact, limit not
 //   certain) or 'CONTEXT · ~43 %' (estimate)
 
+import { WORDS } from './label-words.js';
+
 /** Estimated tokens added to the context by one event of each kind. */
 export const CONTEXT_COST = {
   read: 2600, write: 1800, bash: 1400, think: 900,
@@ -42,11 +44,11 @@ export function formatTokens(n) {
 /** The gauge label. `shown`: the fill being drawn (animated toward state.fill). Exact: '43 % · 86k / 200k';
  *  exact with no certain limit: '211k' (tokens only, no percentage); estimate (or an exact session just
  *  compacted, before its next reading): '~43 %'. `state.agent` (several agents live) names whose context it is;
- *  `state.hidden` (only sessions without a reliable reading) shows nothing. */
-export function contextText(state, shown = state?.fill) {
-  if (!state) return 'CONTEXT · no session';
+ *  `state.hidden` (only sessions without a reliable reading) shows nothing. `w`: the words of the page's language. */
+export function contextText(state, shown = state?.fill, w = WORDS) {
+  if (!state) return `${w.context()} · ${w.noSession}`;
   if (state.hidden) return '';
-  const head = `${state.agent ? `${state.agent.toUpperCase()} ` : ''}CONTEXT`;
+  const head = w.context(state.agent?.toUpperCase());
   const pct = Math.round((Number(shown) || 0) * 100);
   if (state.exact && state.tokens != null) {
     return state.limit

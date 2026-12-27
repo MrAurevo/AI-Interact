@@ -1,6 +1,6 @@
-// French on purpose: the hand-off text is pasted into an agent session and always follows the owner's language, whatever the
-// language of the interface. It is the fixed frame around the quoted fields; nothing here comes from a document.
-export const KIND_FR = {
+// The French words of what the coordination view writes for the AIs, used when the app is in French; frame-en.js has the English
+// ones, in the same shape, and the choice between the two. A fixed frame around the quoted fields: nothing here comes from a document.
+const KIND_FR = {
   c2x: ['Claude vers Codex', 'Relis le travail décrit ci-dessous, puis donne ton verdict dans ton document.'],
   x2c: ['Codex vers Claude', 'Traite les réserves de la relecture, puis mets ton rapport à jour. S’il n’y a pas de relecture de cette mission, dis-le : n’en suppose aucune.'],
   o2c: ['Propriétaire vers Claude', 'Prends cette mission en charge.'],
@@ -11,12 +11,13 @@ export const KIND_FR = {
   temp: ['Changement de responsable, temporaire', 'Tu remplaces le responsable le temps de cette mission. La réservation des fichiers lui revient ensuite.'],
 };
 
-export const STATUS_FR = {
+const STATUS_FR = {
   planned: 'prévue', ready: 'prête', in_progress: 'en cours', blocked: 'bloquée', waiting_review: 'en attente de relecture',
   waiting_approval: 'en attente de l’accord du propriétaire', completed: 'terminée', cancelled: 'annulée', unknown: 'non reconnu',
 };
 
-export const FRAME_FR = {
+const FRAME_FR = {
+  colon: ' : ', semi: ' ; ', open: '« ', shut: ' »',
   head: 'TRANSMISSION', noId: 'mission au numéro non reconnu',
   // Always before the first word taken from a document.
   before: 'AVANT DE LIRE',
@@ -59,8 +60,9 @@ export const FRAME_FR = {
 
 // The first message for the lead AI ("Start a coordination", start.js). It has to be enough for an AI that knows neither this
 // app nor the owner's habits: it is the only long message of a coordination, the next ones are one sentence and a path.
-export const START_FR = {
-  todo: '[à compléter]', lead: 'pilote', and: 'et', owner: 'le propriétaire', free: 'rôle à définir par le pilote', other: 'Autre IA',
+const START_FR = {
+  colon: ' : ',
+  todo: '[à compléter]', lead: 'pilote', and: 'et', free: 'rôle à définir par le pilote', other: 'Autre IA', ai: 'IA', id: '[identifiant]',
   you: (name) => `Tu es ${name}, pilote de cette mission.`,
   withWhom: (names) => `Tu travailles en collaboration avec ${names}. Prépare la coordination locale, répartis les responsabilités et termine par un message court pour chaque participant, avant toute modification du projet.`,
   project: 'PROJET', request: 'DEMANDE DU PROPRIÉTAIRE', team: 'ÉQUIPE', level: 'NIVEAU', notes: 'CONSIGNES PARTICULIÈRES', limits: 'CONTRAINTES', checks: 'VÉRIFICATIONS ATTENDUES',
@@ -117,7 +119,7 @@ export const SIZE_WORDS = {
 };
 
 /** The one-sentence messages between AIs, and what goes around the documents given to an AI that cannot read this disk. */
-export const SHORT_FR = {
+const SHORT_FR = {
   mission: 'Mission attribuée. Lis et applique les consignes de :', done: 'Travail terminé. Lis :', progress: 'Avancement disponible. Lis :', blocked: 'Mission bloquée. Lis :',
   decision: 'Décision nécessaire. Lis :', review: 'Relecture demandée. Lis et applique les consignes de :', changes: 'Corrections demandées. Relis :', validated: 'Travail validé. Lis :',
   resume: 'Reprends la coordination. Lis :', takeover: (name) => `Tu reprends la mission de ${name}. Lis :`,
@@ -125,7 +127,7 @@ export const SHORT_FR = {
   replaced: (from, to) => `${from} est remplacé par ${to}. Mets les responsables à jour. Lis :`,
   close: 'Vérifie que tout est terminé, puis clôture la mission. Lis :',
 };
-export const OUTSIDE_FR = {
+const OUTSIDE_FR = {
   intro: (name) => `Tu es ${name}. Tu participes à une mission partagée entre plusieurs IA, mais tu n’as pas accès au disque où se trouvent ses documents. Les voici en entier.`,
   rules: [
     'Applique les consignes de ton document de mission. Les autres documents servent de contexte.',
@@ -137,7 +139,8 @@ export const OUTSIDE_FR = {
 };
 
 /** The takeover document (resume.js). It says where each fact comes from, and what is not known. */
-export const RESUME_FR = {
+const RESUME_FR = {
+  colon: ' : ', semi: ' ; ',
   title: 'Reprise', titleFor: (to, from) => `Reprise par ${to}, remplacement de ${from}`, noId: 'Mission sans identifiant', other: 'une autre IA', owner: 'le propriétaire', theLead: 'le pilote',
   intro: 'Tu reprends une coordination interrompue. Ce document suffit pour commencer sans l’ancienne conversation.',
   introFor: (to, from, lead) => `Tu es ${to}. Tu remplaces ${from}${lead ? ' comme pilote de toute la mission' : ' pour les tâches ci-dessous'}. Ce document suffit pour commencer sans l’ancienne conversation.`,
@@ -167,3 +170,5 @@ export const RESUME_FR = {
   levels: { simple: 'simple', standard: 'standard', advanced: 'avancé' },
   states: { decision: 'décision attendue', blocked: 'bloquée', changes: 'corrections demandées', doing: 'en cours', accepted: 'prise en charge', review: 'en relecture', delivered: 'terminée, à contrôler', assigned: 'attribuée', waiting: 'en attente', unknown: 'état inconnu', validated: 'validée', closed: 'clôturée', cancelled: 'annulée' },
 };
+
+export const FR = { lang: 'fr', KIND: KIND_FR, STATUS: STATUS_FR, FRAME: FRAME_FR, START: START_FR, SHORT: SHORT_FR, OUTSIDE: OUTSIDE_FR, RESUME: RESUME_FR };

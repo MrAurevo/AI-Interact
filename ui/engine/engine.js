@@ -6,6 +6,7 @@
 //
 // The canvas takes the size the page gives it (CSS); labels go in a layer
 // `.mc-labels` added to the canvas's parent (see engine.css).
+import { placeLabels } from './label-layout.js';
 import * as THREE from '../vendor/three/build/three.module.js';
 import { OrbitControls } from '../vendor/three/addons/controls/OrbitControls.js';
 import { EffectComposer } from '../vendor/three/addons/postprocessing/EffectComposer.js';
@@ -531,6 +532,7 @@ export function createEngine(canvas, opts = {}) {
     let L = labels.get(key);
     if (!L) { const el = document.createElement('div'); labelsEl.appendChild(el); L = { el }; labels.set(key, L); }
     L.el.className = 'mc-lbl ' + cls; L.el.textContent = text; L.el.style.color = color || '';
+    L.w = 0; L.rise = cls === 'mc-scan' ? -0.3 : 1.4; L.pinned = cls === 'mc-hover' || cls === 'mc-hl';   // rise: engine.css, in label heights
     L.at = at; L.until = performance.now() + ms; L.el.style.opacity = 1;
   }
   function removeLabel(key) { const L = labels.get(key); if (L) { L.el.remove(); labels.delete(key); } }
@@ -547,6 +549,7 @@ export function createEngine(canvas, opts = {}) {
     rebuildStaticLabels(); requestRender();
   }
   function updateLabels(now) {
+    const moving = [];
     for (const [k, L] of labels) {
       if (now > L.until) { L.el.style.opacity = 0; if (now > L.until + 500) removeLabel(k); continue; }
       if (k.startsWith('s:n:') && (labels.has('a:' + k.slice(4)) || labels.has('h:' + k.slice(4)) || labels.has('v:' + k.slice(4)))) { L.el.style.display = 'none'; continue; }
@@ -554,8 +557,22 @@ export function createEngine(canvas, opts = {}) {
       proj.copy(L.at()).project(camera);
       if (proj.z > 1) { L.el.style.display = 'none'; continue; }
       L.el.style.display = 'block';
-      L.el.style.left = ((proj.x + 1) / 2 * W) + 'px';
-      L.el.style.top = ((1 - proj.y) / 2 * H) + 'px';
+      const x = (proj.x + 1) / 2 * W, y = (1 - proj.y) / 2 * H;
+      L.el.style.left = x + 'px';
+      L.el.style.top = y + 'px';
+      if (k.startsWith('s:')) continue;                       // permanent names: hundreds of them, left where they are
+      if (!L.w) { L.w = L.el.offsetWidth; L.h = L.el.offsetHeight; }
+      moving.push({ id: k, L, x: x - L.w / 2, y: y - L.h * L.rise, px: x, py: y, w: L.w, h: L.h, prev: L.shift });
+    }
+    if (!moving.length) return;
+    moving.sort((a, b) => b.L.pinned - a.L.pinned);            // the pointed one keeps its place (stable sort: then the oldest)
+    // full window: none is sent under the status pill at the top
+    const shift = placeLabels(moving, { top: opts.transparent ? 0 : 48, right: W, bottom: H });
+    for (const m of moving) {
+      const d = m.L.shift = shift.get(m.id);
+      if (!d) { m.L.el.style.display = 'none'; continue; }
+      if (d[0]) m.L.el.style.left = (m.px + d[0]) + 'px';
+      if (d[1]) m.L.el.style.top = (m.py + d[1]) + 'px';
     }
   }
 

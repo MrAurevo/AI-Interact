@@ -25,7 +25,7 @@ import { createFlatMap } from './flat-map.js';
 import { createWeightPanel } from './weight-panel.js';
 import { createSessionBar } from './sessions-bar.js';
 import { createMood, createRecap, recapNotes, recapText, departed } from './activity.js';
-import { createT, applyStrings, labelWords, normLang, normTheme, LANG_KEY, THEME_KEY, errorText } from './i18n.js';
+import { createT, applyStrings, labelWords, localGraph, normLang, normTheme, LANG_KEY, THEME_KEY, errorText } from './i18n.js';
 import { createFacesView } from './faces-view.js';
 import { createToolsPanel, badgeCount as toolsBadgeCount, flagIds } from './tools-panel.js';
 import { createProjectsPanel } from './projects-panel.js';
@@ -291,7 +291,7 @@ const nodeLabel = (n) => n.name || stem(n.id);
 const isVisible = (n) => !state.hiddenTypes.has(n.mtype) && !state.hiddenProjects.has(n.project);
 
 function applyGraph(g) {
-  state.graph = g;
+  state.graph = localGraph(g, t);
   state.byId = new Map(g.nodes.map((n) => [n.id, n]));
   state.byNorm = new Map(g.nodes.filter((n) => !n.ghost).map((n) => [norm(n.id), n.id]));
   state.ringByNorm = new Map(g.claudeMd.map((p) => [norm(p), p]));
@@ -478,7 +478,7 @@ function mountOverview() {
   ov.setFps(fpsMode);
   ov.setTree(treeDto());
   pushToEngine();
-  if (lastToolsDto) { ov.setFlags(flagIds(lastToolsDto)); ov.setScans(lastToolsDto, scanText()); }
+  if (lastToolsDto) { ov.setFlags(flagIds(lastToolsDto)); ov.setScans(lastToolsDto); }
   applyInspector();
   updateViewUi();
   flushPending();
@@ -507,8 +507,7 @@ function updateViewUi() {
   $('labelsAllWrap').hidden = !galaxy;
   renderHint();
   $('mapSection').setAttribute('aria-label', galaxy
-    ? `Galaxy of project ${projectLabel(state.project)} (Esc: overview; double-click the background: compact mode)`
-    : "Overview: code tree, Claude, memory spine (double-click the background: compact mode)");
+    ? t('map.galaxyAria', { x: projectLabel(state.project) }) : t('map.aria'));
   updateStats();
 }
 
@@ -648,7 +647,7 @@ function projectChip(p) {
     }),
     el('button', {
       cls: 'mc-pchip-eye', text: on ? '◉' : '○', title: t(on ? 'chip.hide' : 'chip.show'),
-      attrs: { type: 'button', 'aria-pressed': String(on), 'aria-label': `${on ? 'Hide' : 'Show'} project ${p.label}` },
+      attrs: { type: 'button', 'aria-pressed': String(on), 'aria-label': `${t(on ? 'chip.hide' : 'chip.show')}, ${p.label}` },
       on: { click: () => { toggle(state.hiddenProjects, p.slug); onFiltersChanged(); } },
     }));
 }
@@ -1025,16 +1024,11 @@ function onTools(dto) {
   const n = toolsBadgeCount(dto);
   const b = $('toolsBadge'); b.textContent = String(n); b.hidden = n === 0;
   ov?.setFlags(flagIds(dto));
-  ov?.setScans(dto, scanText());
+  ov?.setScans(dto);
   lastToolsDto = dto;
   refreshControl();
 }
 let lastToolsDto = null;
-/** Map labels of the tool scans, in the UI language. */
-const scanText = () => ({
-  findings: (tools, n) => t('scan.findings', { tools: tools.join(', '), n }),
-  clean: (tools) => t('scan.clean', { tools: tools.join(', ') }),
-});
 let healthCount = 0;
 function setHealthBadge(n) {
   healthCount = n;
@@ -1435,6 +1429,7 @@ function setLang(v) {
   column?.setLang(t, lang);
   coordView?.setLang();
   ov?.setWords(mapWords());
+  if (state.graph) { localGraph(state.graph, t); pushToEngine(); updateViewUi(); }
   flatMap?.refresh();
   weightPanel?.setLang(t, lang);
   memoryCopy?.refresh();
@@ -1451,6 +1446,7 @@ function setLang(v) {
   resumePanel?.redraw();
   myRules?.redraw();
   sessionBar?.refresh();
+  facesView?.refresh();
   facesBoard?.update({});
   refreshControl();
   if (!$('recap').hidden) hideRecap();
@@ -1555,7 +1551,7 @@ async function start() {
     setFace: (folder, face) => invoke('set_face', { folder, face }).catch((e) => toast(t('msg.face', { x: why(e) }), true)),
     clearFace: (folder) => invoke('set_face', { folder, face: null }).catch((e) => toast(t('msg.faceReset', { x: why(e) }), true)),
     setDefaultFace: (face) => invoke('set_default_face', { face }).catch((e) => toast(t('msg.faceDefault', { x: why(e) }), true)),
-  });
+  }, { t: (k, v) => t(k, v) });
   coordView = createCoordinationView($('coordBoard'), {
     api: createCoordinationApi(invoke), t: (k, v) => t(k, v), toast,
     faceKey: (a) => (a.id === 'codex' ? 'robot' : a.id === 'claude' ? 'blob' : 'minimal'),

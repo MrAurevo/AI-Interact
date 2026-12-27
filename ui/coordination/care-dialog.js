@@ -10,13 +10,13 @@ const button = (text, click, cls = '') => h('button', { cls: `cb-btn ${cls}`.tri
 let count = 0;
 
 /** `owner`, `root`: the settings. `copy(text)`: true when the clipboard took it. */
-export function openResume({ t, api, card, snap, copy, opener, onClose = () => {}, now = Date.now }) {
+export function openResume({ t, api, card, snap, lang = () => 'en', copy, opener, onClose = () => {}, now = Date.now }) {
   const tr = (k, v) => t(`coord.r.${k}`, v), n = ++count, opened = now();
   const w = frame({ t, title: tr('title'), opener, onClose }), draft = newResume();
   w.d.classList.add('cb-care');
   // `base`: what the form gave when the text was corrected by hand. When the form gives something else since, the text is out of date.
   let edited = false, base = '', at = opened, taken = false;
-  const composed = () => composeResume(draft, card, snap, { now: opened, ownerName: snap.config?.ownerName, root: snap.config?.root });
+  const composed = () => composeResume(draft, card, snap, { now: opened, ownerName: snap.config?.ownerName, root: snap.config?.root, lang: lang() });
   const names = new Set(card.members.map((m) => m.name));
   const team = h('select', { attrs: { 'data-field': 'from' }, on: { change: () => { draft.from = team.value; draft.stopped = null; stopped.querySelectorAll('input').forEach((i) => { i.checked = false; }); changed(); } } },
     h('option', { text: tr('nobody'), attrs: { value: '' } }), card.members.map((m) => h('option', { text: m.lead ? tr('isLead', { name: m.name }) : m.name, attrs: { value: m.key } })));
@@ -56,7 +56,7 @@ export function openResume({ t, api, card, snap, copy, opener, onClose = () => {
       fail(said(t, 'r', e, 'not_written')); return;
     }
     const done = h('p', { cls: 'cb-hint', attrs: { role: 'status', tabindex: -1 } }, icon('check'), tr('created', { name }));
-    w.body.replaceChildren(done, h('p', { cls: 'cb-hint', text: tr('nowSend') }), ...resumeMessages(form, card, name).map((m) => {
+    w.body.replaceChildren(done, h('p', { cls: 'cb-hint', text: tr('nowSend') }), ...resumeMessages(form, card, name, lang()).map((m) => {
       const b = button(t('coord.b.copy'), async () => setText(b, t((await copy(m.text)) ? 'coord.b.copied' : 'coord.b.copyFail')), 'is-go');
       return h('div', { cls: 'cb-msg' }, h('div', {}, h('b', { text: m.to ? t('coord.b.msgTo', { what: t(`coord.b.msg.${m.kind}`), name: m.to }) : t(`coord.b.msg.${m.kind}`) }), b), h('code', { text: card.private ? m.text.replace(card.folder, '[…]') : m.text }));
     }));

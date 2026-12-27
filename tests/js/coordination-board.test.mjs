@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { FILTERS, LEVELS, STATES, aisOf, cardsOf, figures, folderPath, foundIn, historyOf, messagesOf, newProject, outsideDocs, outsideText, pick, presenceOf } from '../../ui/coordination/board-model.js';
+import { FILTERS, LEVELS, STATES, aisOf, cardsOf, figures, folderPath, foundIn, historyOf, messagesOf as messagesIn, newProject, outsideDocs, outsideText as outsideIn, pick, presenceOf } from '../../ui/coordination/board-model.js';
 import { STRINGS } from '../../ui/i18n.js';
+
+const messagesOf = (card) => messagesIn(card, 'fr'), outsideText = (member, docs) => outsideIn(member, docs, 'fr');
 
 const mate = (name, state, over = {}) => { const key = name.toUpperCase().replace(' ', '-'); return { key, name, role: null, lead: false, reviewer: false, state, from: 'lots', done: 0, total: 0, mission: `MISSION-${key}.md`, report: null, resume: null, replaces: null, reportState: null, reportMs: null, ...over }; };
 const folder = (id, over = {}) => ({ key: `k-${id}`, project: 'p1', base: 'project', sub: `AI-Coordination\\${id}`, id, title: 'T', projectName: null, level: 'standard', state: 'doing', updatedMs: 1000, members: [], lots: [], progress: null, toClose: false, toCheck: 0, files: [], ...over });
@@ -120,4 +122,12 @@ test('every state, filter and level has its words in both languages', () => {
   const keys = [...STATES.map((s) => `st.${s}`), ...FILTERS.map((f) => `flt.${f}`), ...LEVELS.map((l) => `lv.${l}`), ...['here', 'elsewhere', 'none', 'unknown'].map((p) => `pr.${p}`), ...['too_big', 'unreadable', 'invalid', 'waiting'].map((f) => `file.${f}`),
     ...['mission', 'done', 'progress', 'blocked', 'decision', 'review', 'changes', 'validated', 'resume', 'takeover'].map((m) => `msg.${m}`), ...['gone', 'too_big', 'busy', 'refused', 'failed'].map((e) => `err.${e}`), ...['secret', 'private', 'email', 'path'].map((f) => `found.${f}`)];
   for (const k of keys) for (const l of ['en', 'fr']) assert.ok(STRINGS[l][`coord.b.${k}`], `${l} ${k}`);
+});
+
+test('English: the short messages and the text for an AI without access to the disk', () => {
+  const c = card(folder('AB-1', { members: [mate('Gemini', 'assigned')], files: files('MISSION-GEMINI.md') }));
+  assert.match(messagesIn(c, 'en')[0].text, /^Mission assigned\. Read and follow the instructions in:\n/);
+  const text = outsideIn(c.members[0], [{ name: 'MISSION-GEMINI.md', text: 'Do this' }], 'en');
+  assert.match(text, /^You are Gemini\./); assert.match(text, /===== DOCUMENT: MISSION-GEMINI\.md =====\nDo this\n===== END OF THE DOCUMENT: MISSION-GEMINI\.md =====/);
+  assert.doesNotMatch(text, /[àâçèéêëîïôùûœ«»]| : /);
 });

@@ -1,5 +1,5 @@
-//! Words looked for in the documents of a coordination folder. They are written in French, so the patterns are French too;
-//! the English words and the status codes are understood as well.
+//! Words looked for in the documents of a coordination folder. They are written in French or in English, as the app is, and
+//! both are understood, with the status codes.
 use regex::Regex;
 use std::sync::OnceLock;
 
@@ -29,7 +29,7 @@ pub fn fold(s: &str) -> String {
 /// A lot state as written in a table: the words of the owner's rules, or a status code. What follows a mark ("Bloquée : disque
 /// plein") is a comment; any other word after it makes the state unknown rather than guessed.
 pub fn lot_state(cell: &str) -> &'static str {
-    const WORDS: [(&str, &str); 38] = [
+    const WORDS: [(&str, &str); 61] = [
         ("terminee (a controler)", "delivered"), ("termine (a controler)", "delivered"),
         ("attribuee", "assigned"), ("attribue", "assigned"), ("prise en charge", "accepted"), ("pris en charge", "accepted"),
         ("en cours", "doing"), ("en attente", "waiting"), ("en relecture", "review"),
@@ -37,6 +37,12 @@ pub fn lot_state(cell: &str) -> &'static str {
         ("bloquee", "blocked"), ("bloque", "blocked"), ("decision necessaire", "decision"), ("decision attendue", "decision"),
         ("terminee", "delivered"), ("termine", "delivered"), ("validee", "validated"), ("valide", "validated"),
         ("cloturee", "closed"), ("cloture", "closed"), ("annulee", "cancelled"), ("annule", "cancelled"),
+        ("assigned", "assigned"), ("taken on", "accepted"), ("accepted", "accepted"), ("in progress", "doing"),
+        ("waiting for review", "review"), ("in review", "review"), ("under review", "review"),
+        ("waiting for approval", "decision"), ("waiting for a decision", "decision"), ("waiting", "waiting"), ("on hold", "waiting"),
+        ("changes requested", "changes"), ("change requested", "changes"), ("corrections requested", "changes"), ("changes needed", "changes"),
+        ("decision needed", "decision"), ("decision required", "decision"), ("decision awaited", "decision"),
+        ("finished", "delivered"), ("done", "delivered"), ("delivered", "delivered"), ("closed", "closed"), ("canceled", "cancelled"),
         ("in_progress/accepted", "accepted"), ("in_progress/changes", "changes"), ("in_progress/validated", "validated"),
         ("waiting_review/delivered", "delivered"), ("ready/assigned", "assigned"), ("planned/waiting", "waiting"),
         ("ready", "assigned"), ("planned", "waiting"), ("in_progress", "doing"), ("waiting_review", "review"), ("waiting_approval", "decision"),
@@ -56,17 +62,17 @@ pub fn lot_state(cell: &str) -> &'static str {
 pub fn column(head: &str) -> Option<&'static str> {
     let h = fold(head);
     let is = |list: &[&str]| list.iter().any(|w| h.starts_with(w));
-    if is(&["lot"]) {
+    if is(&["lot"]) || matches!(h.as_str(), "task" | "tasks" | "task id") {
         Some("lot")
-    } else if is(&["responsable", "owner"]) {
+    } else if is(&["responsable", "responsible", "owner", "assignee", "in charge"]) {
         Some("owner")
-    } else if is(&["resultat", "result"]) {
+    } else if is(&["resultat", "result", "expected result", "outcome"]) {
         Some("result")
-    } else if is(&["fichier", "file"]) {
+    } else if is(&["fichier", "file", "reserved file"]) {
         Some("files")
     } else if is(&["depend"]) {
         Some("depends")
-    } else if is(&["verification", "controle", "check"]) {
+    } else if is(&["verification", "controle", "check", "final check"]) {
         Some("check")
     } else if is(&["etat", "state", "statut", "status"]) {
         Some("state")
@@ -97,11 +103,11 @@ fn w() -> &'static W {
         let re = |s: &str| Regex::new(s).unwrap();
         W {
             level: re(r"(?i)\b(?:niveau|level)\s*:\s*\**\s*(simple|standard|avanc|advanced)"),
-            lead: re(r"(?i)^[\s>*-]*(?:pilote|lead)\s*\**\s*:\s*\**\s*([^.;|]+)"),
+            lead: re(r"(?i)^[\s>*-]*(?:pilote|lead(?: ai)?)\s*\**\s*:\s*\**\s*([^.;|]+)"),
             team: re(r"(?i)\b(participants?)\s*\**\s*:\s*\**\s*([^|]+)"),
             project: re(r"(?i)^[\s>*-]*(?:projet|project)\s*\**\s*:\s*\**\s*([^`|]+)"),
             blocker: re(r"(?i)^[\s>*-]*(?:blocages?|blockers?)\b[^:]*:\s*(.+)$"),
-            replaces: re(r"(?i)\b(?:remplacement de|remplace|replaces)\s+([^\s\],.;)][^\],.;)]*)"),
+            replaces: re(r"(?i)\b(?:remplacement de|remplace|replaces|replacing)\s+([^\s\],.;)][^\],.;)]*)"),
         }
     })
 }
@@ -181,7 +187,7 @@ pub fn paths(cell: &str) -> Vec<String> {
 
 /// One of the words, in a part of the sentence that does not say "no" or "without" before it.
 fn says(text: &str, words: &[&str]) -> bool {
-    const NO: [&str; 9] = ["aucun", "sans ", "pas de", "pas d'", "ne pas", "interdi", "jamais", "no ", "without "];
+    const NO: [&str; 13] = ["aucun", "sans ", "pas de", "pas d'", "ne pas", "interdi", "jamais", "no ", "without ", "not ", "n't ", "never ", "forbid"];
     fold(text).split(['.', ',', ';', ':', '(']).any(|p| words.iter().filter_map(|w| p.find(w)).min().is_some_and(|at| !NO.iter().any(|n| p[..at].contains(n))))
 }
 /// The lot that puts everything together.
@@ -211,7 +217,7 @@ pub fn blocker<'a>(lines: impl Iterator<Item = &'a str>) -> Option<String> {
     // A report keeps its earlier sections: the last line written is the one that holds.
     let t = lines.filter_map(|l| w().blocker.captures(l)).last()?[1].trim().to_string();
     let f = fold(&t);
-    let none = ["aucun", "neant", "rien", "none", "sans objet"].iter().any(|n| f.strip_prefix(n).is_some_and(|r| r.trim_start_matches('e').trim_matches(['.', ' ']).is_empty()));
+    let none = ["aucun", "neant", "rien", "none", "nothing", "no blocker", "no blockers", "n/a", "sans objet"].iter().any(|n| f.strip_prefix(n).is_some_and(|r| r.trim_start_matches('e').trim_matches(['.', ' ']).is_empty()));
     (!none).then_some(t)
 }
 
@@ -222,7 +228,7 @@ pub fn replaces(line: &str) -> Option<String> {
 
 /// Words that stand in the place of a name when nobody has the lot.
 pub fn is_nobody(name: &str) -> bool {
-    matches!(fold(name).as_str(), "" | "-" | "—" | "–" | "aucun" | "aucune" | "personne" | "a definir" | "a attribuer" | "none" | "?" | "tous" | "toutes" | "all")
+    matches!(fold(name).as_str(), "" | "-" | "—" | "–" | "aucun" | "aucune" | "personne" | "a definir" | "a attribuer" | "none" | "nobody" | "no one" | "to be defined" | "tbd" | "?" | "tous" | "toutes" | "all" | "everyone")
 }
 
 /// The role says that this AI reads the work of others.
@@ -246,6 +252,34 @@ mod tests {
         ] {
             assert_eq!(lot_state(cell), want, "{cell}");
         }
+    }
+
+    #[test]
+    fn english_documents_are_read_like_french_ones() {
+        for (cell, want) in [
+            ("Assigned", "assigned"), ("**Taken on**", "accepted"), ("In progress", "doing"), ("Waiting (task 1)", "waiting"), ("In review", "review"), ("Waiting for review", "review"),
+            ("Changes requested", "changes"), ("Blocked: disk full", "blocked"), ("Decision needed", "decision"), ("Finished (to be checked)", "delivered"), ("Finished, to be checked", "delivered"),
+            ("Done", "delivered"), ("Validated", "validated"), ("Closed", "closed"), ("Cancelled", "cancelled"), ("Canceled", "cancelled"),
+            ("not finished", "unknown"), ("Done in part", "unknown"), ("almost done", "unknown"), ("In progress of review", "unknown"), ("Waiting for Sam", "unknown"),
+        ] {
+            assert_eq!(lot_state(cell), want, "{cell}");
+        }
+        for (head, want) in [("Task", "lot"), ("Owner", "owner"), ("Result", "result"), ("Expected result", "result"), ("Files", "files"), ("Depends on", "depends"), ("Check", "check"), ("State", "state"), ("Weight", "weight"), ("Phase", "phase")] {
+            assert_eq!(column(head), Some(want), "{head}");
+        }
+        assert_eq!(column("Task force"), None);
+        assert_eq!(lead("- Lead: Claude. Participants: Codex (code), Gemini").as_deref(), Some("Claude"));
+        assert_eq!(team("- Lead: Claude. Participants: Codex (code, tests) and Gemini."), vec![("Codex".into(), Some("code, tests".into())), ("Gemini".into(), None)]);
+        assert_eq!(level("- Level: Advanced"), Some("advanced"));
+        assert_eq!(project("- Project: Demo, `D:\\Demo`").as_deref(), Some("Demo"));
+        for none in ["none", "None.", "nothing", "no blockers", "n/a"] {
+            assert_eq!(blocker(format!("- Blockers and decisions needed: {none}").lines()), None, "{none}");
+        }
+        assert_eq!(blocker("- Blockers: keep the old format?".lines()).as_deref(), Some("keep the old format?"));
+        assert_eq!(blocker("- Blockers: nothing works any more".lines()).as_deref(), Some("nothing works any more"));
+        assert_eq!(replaces("# A-1 | Takeover by Codex, replacing Claude 2").as_deref(), Some("Claude 2"));
+        assert!(is_join("Integration and merge") && !is_join("Do not merge") && !is_build("Never compile here"));
+        assert!(is_nobody("Nobody"));
     }
 
     #[test]

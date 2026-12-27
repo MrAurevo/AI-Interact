@@ -15,6 +15,7 @@
 // projectPath, focus, frame, sessionSeat, setStars, setContext...); their core places the files of the code tree itself
 // (placeTree, nodeAt, paintTree). This file calls these hooks only when present, so the Neural paths are unchanged.
 // Same frugality contract as engine.js (pace.js: 15 fps idle, 60 when active, less with reduced effects; paused when hidden or setFps('paused')).
+import { placeLabels } from './label-layout.js';
 import { createPace } from './pace.js';
 import { WORDS } from './label-words.js';
 import * as THREE from '../vendor/three/build/three.module.js';
@@ -857,17 +858,32 @@ export function createOverview(canvas, opts = {}) {
     let L = labels.get(key);
     if (!L) { const el = document.createElement('div'); labelsEl.appendChild(el); L = { el }; labels.set(key, L); }
     L.el.className = 'mc-lbl ' + cls; L.el.textContent = text; L.el.style.color = color || '';
+    L.w = 0; L.rise = cls === 'mc-scan' ? -0.3 : 1.4; L.pinned = cls === 'mc-hover' || cls === 'mc-hl';   // rise: engine.css, in label heights
     L.at = at; L.until = performance.now() + ms; L.el.style.opacity = 1;
   }
   function removeLabel(key) { const L = labels.get(key); if (L) { L.el.remove(); labels.delete(key); } }
   function updateLabels(now) {
+    const moving = [];
     for (const [k, L] of labels) {
       if (now > L.until) { L.el.style.opacity = 0; if (now > L.until + 500) removeLabel(k); continue; }
       proj.copy(L.at()).project(camera);
       if (proj.z > 1) { L.el.style.display = 'none'; continue; }
       L.el.style.display = 'block';
-      L.el.style.left = ((proj.x + 1) / 2 * W) + 'px';
-      L.el.style.top = ((1 - proj.y) / 2 * H) + 'px';
+      const x = (proj.x + 1) / 2 * W, y = (1 - proj.y) / 2 * H;
+      L.el.style.left = x + 'px';
+      L.el.style.top = y + 'px';
+      if (!L.w) { L.w = L.el.offsetWidth; L.h = L.el.offsetHeight; }
+      moving.push({ id: k, L, x: x - L.w / 2, y: y - L.h * L.rise, px: x, py: y, w: L.w, h: L.h, prev: L.shift });
+    }
+    if (!moving.length) return;
+    moving.sort((a, b) => b.L.pinned - a.L.pinned);            // the pointed one keeps its place (stable sort: then the oldest)
+    // full window: none is sent under the status pill at the top
+    const shift = placeLabels(moving, { top: opts.transparent ? 0 : 48, right: W, bottom: H });
+    for (const m of moving) {
+      const d = m.L.shift = shift.get(m.id);
+      if (!d) { m.L.el.style.display = 'none'; continue; }
+      if (d[0]) m.L.el.style.left = (m.px + d[0]) + 'px';
+      if (d[1]) m.L.el.style.top = (m.py + d[1]) + 'px';
     }
   }
 
@@ -924,8 +940,6 @@ export function createOverview(canvas, opts = {}) {
   let scanDto = null, scanText = null, scanN = 0, scanNow = 0;
   const SCAN_TEXT = {
     scanning: (tools) => tools.join(', ') + '\u2026',
-    findings: (tools, n) => `${tools.join(', ')}: ${n} ${n === 1 ? 'finding' : 'findings'}`,
-    clean: (tools) => `${tools.join(', ')}: clean`,
   };
   /** World radius of the scan ring around a project, from the look's size of it. */
   const scanRadius = (P) => (body.projectRadius ? body.projectRadius(P.run) : (P.anchor?.vert?.r ?? 10) * 2.2 + 8) * 1.25 + 6;   // neural: around the vertebra and its processes
@@ -941,7 +955,7 @@ export function createOverview(canvas, opts = {}) {
   }
   const scanRoute = (root) => routeScanRoot(root, projects);
   function scanEvents(evs) {
-    const T = { ...SCAN_TEXT, ...(scanText || {}) };
+    const T = { ...SCAN_TEXT, ...WORDS.scan, ...words.scan, ...(scanText || {}) };
     for (const e of evs) {
       const k = 'scan:' + e.key;
       if (!projIndex.has(e.key)) continue;

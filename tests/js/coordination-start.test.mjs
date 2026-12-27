@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { addMember, baseName, cleanPath, composeStart, fileName, isFullPath, levelOf, newDraft, problems, removeMember, suggestLevel } from '../../ui/coordination/start.js';
+import { LEVELS, addMember, baseName, cleanPath, composeStart as compose, fileName, isFullPath, levelOf, newDraft, problems, removeMember, suggestLevel } from '../../ui/coordination/start.js';
+
+const composeStart = (draft, options) => compose(draft, { lang: 'fr', ...options });
 
 const filled = (over = {}) => Object.assign(newDraft(), { name: 'Atlas', path: 'D:\\Demo\\Atlas', what: 'Add the export dialog' }, over);
 const names = (d) => d.team.map((m) => m.name);
@@ -130,4 +132,16 @@ test('hidden characters are removed and a one-line field stays on one line', () 
 
 test('an empty form shows what is missing instead of a wrong path', () => {
   assert.match(composeStart(newDraft()), /PROJET\n\[à compléter\]\n\[à compléter\]/);
+});
+
+test('English: the whole message, with nothing left in French but the names of the documents', () => {
+  const d = filled({ notes: 'Read first', limits: 'No new dependency', checks: 'Tests green' });
+  for (const level of LEVELS) {
+    const s = compose({ ...d, level }, { ownerName: 'Sam', root: 'D:\\Demo\\Coord', lang: 'en' });
+    assert.match(s, /^You are Claude, the lead of this mission\.\n/);
+    assert.match(s, /TO BEGIN\nYou are Claude, the lead of this mission\.\nYou work together with Codex\.[^\n]+$/);
+    for (const x of [/^PROJECT$/m, /^REQUEST FROM THE OWNER \(Sam\)$/m, /^- Claude: lead$/m, /^- Codex: role to be set by the lead$/m, /^LEVEL: /m, /No commit/, /Delete nothing without their explicit agreement/, /git check-ignore/, /RETOUR-CODEX\.md: report, written by Codex/, /at the end of D:\\Demo\\Coord\\TASKS\.md/]) assert.match(s, x);
+    assert.doesNotMatch(s, /[àâçèéêëîïôùûœ«»]| : |\[identifiant\]|\b(?:pilote|propriétaire|lis|aucun|les|une)\b/i);
+  }
+  assert.match(compose(newDraft()), /PROJECT\n\[to be filled in\]\n\[to be filled in\]/, 'English unless told otherwise');
 });

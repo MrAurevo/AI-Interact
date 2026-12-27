@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
-import { STRINGS, LANGS, createT, errorText, normLang, normTheme, THEMES } from '../../ui/i18n.js';
+import { WORDS } from '../../ui/engine/label-words.js';
+import { contextText } from '../../ui/engine/context-meter.js';
+import { FACES } from '../../ui/faces/catalog.js';
+import { STRINGS, LANGS, createT, errorText, labelWords, localGraph, normLang, normTheme, THEMES } from '../../ui/i18n.js';
 
 test('English is the default and the fallback', () => {
   assert.equal(normLang(undefined), 'en');
@@ -74,4 +77,49 @@ test('no message of the full window is written outside the string table', () => 
   const src = readFileSync(new URL('../../ui/full.js', import.meta.url), 'utf8');
   assert.deepEqual(src.match(/toast\((?:`|'|"|String)[^\n]*/g) ?? [], []);
   for (const [, key] of src.matchAll(/\bt\('((?:msg|ask)\.\w+)'/g)) assert.ok(STRINGS.en[key], key);
+});
+
+const read = (p) => readFileSync(new URL('../../' + p, import.meta.url), 'utf8');
+
+test('compact window: every button takes its words from the string table', () => {
+  const html = read('ui/compact.html');
+  for (const [tag] of html.matchAll(/<button[^>]*>/g)) assert.match(tag, /data-i18n(-title)?="/, tag);
+  for (const [, key] of html.matchAll(/data-i18n(?:-\w+)?="([^"]+)"/g)) assert.ok(STRINGS.en[key] && STRINGS.fr[key], key);
+});
+
+test('compact window and face styles: no text written outside the string table', () => {
+  for (const p of ['ui/compact.js', 'ui/faces-view.js']) {
+    const src = read(p);
+    assert.deepEqual(src.match(/(?:textContent|title) = ['`][^'`]*[A-Za-z][^\n]*/g) ?? [], [], p);
+    for (const [, key] of src.matchAll(/'((?:compact|fstyle)\.\w+)'/g)) assert.ok(STRINGS.en[key] && STRINGS.fr[key], key);
+  }
+  assert.doesNotMatch(read('ui/faces-view.js'), /node\('[a-z0-9]+', (?:null|'[^']*'), '/);
+});
+
+test('main window: every name and tooltip written in the page has its key', () => {
+  const html = read('ui/index.html');
+  for (const [tag] of html.matchAll(/<[a-z][^>]*>/g)) {
+    if (/\saria-label="/.test(tag)) assert.match(tag, /data-i18n-aria="/, tag);
+    if (/\stitle="/.test(tag)) assert.match(tag, /data-i18n-title="/, tag);
+  }
+  for (const [, key] of html.matchAll(/data-i18n(?:-\w+)?="([^"]+)"/g)) assert.ok(STRINGS.en[key] && STRINGS.fr[key], key);
+  for (const f of Object.keys(FACES)) assert.ok(STRINGS.en[`fstyle.name.${f}`] && STRINGS.fr[`fstyle.name.${f}`], f);
+});
+
+test('words of the map: the English ones are the default of the engine, the French ones have the same shape', () => {
+  const en = labelWords(createT('en')), fr = labelWords(createT('fr'));
+  for (const w of [en, fr]) { assert.deepEqual(Object.keys(w).sort(), Object.keys(WORDS).sort()); assert.deepEqual(Object.keys(w.scan), Object.keys(WORDS.scan)); }
+  const say = (w) => [w.mems(1), w.mems(3), w.none, w.gone, w.scratch, w.context(), w.context('CLAUDE'), w.noSession, w.compacted, w.scan.findings(['ruff'], 2), w.scan.clean(['ruff'])];
+  assert.deepEqual(say(en), say(WORDS));
+  assert.equal(contextText(null, undefined, fr), 'CONTEXTE · aucune session');
+  assert.equal(contextText({ fill: 0.43, exact: false, agent: 'Claude' }, undefined, fr), 'CONTEXTE CLAUDE · ~43 %');
+});
+
+test('names given by the app to groups of projects follow the language, back and forth; a real folder keeps its name', () => {
+  const graph = { folders: [{ label: 'Dev', path: 'D:\\Work' }, { label: 'Outside Dev', path: '' }, { label: 'Outside', path: '' }, { label: 'Outside Dev', path: 'D:\\Outside Dev' }, { label: 'Sessions without folder', path: 'C:\\t' }], projects: [{ slug: 'a', label: 'Outside Dev' }, { slug: 's', label: 'Sessions without folder' }] };
+  const names = (lang) => { const g = localGraph(graph, createT(lang)); return [...g.folders, ...g.projects].map((x) => x.label); };
+  const en = ['Dev', 'Outside Dev', 'Outside', 'Outside Dev', 'Sessions without folder', 'Outside Dev', 'Sessions without folder'];
+  assert.deepEqual(names('fr'), ['Dev', 'Hors de Dev', 'Ailleurs', 'Outside Dev', 'Sessions sans dossier', 'Outside Dev', 'Sessions sans dossier']);
+  assert.deepEqual(names('en'), en);
+  assert.equal(localGraph(null, createT('fr')), null);
 });

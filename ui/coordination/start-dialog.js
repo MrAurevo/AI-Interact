@@ -9,9 +9,9 @@ let count = 0;
 
 /** Opens the window on `draft` (changed in place, so that closing loses nothing). `config`: the coordination settings, or null.
  *  Returns the <dialog>; focus goes back to `opener` when it closes. */
-export function openStart({ host, t, api, draft, config = null, opener, onClose = () => {} }) {
+export function openStart({ host, t, api, draft, config = null, lang = 'en', opener, onClose = () => {} }) {
   const n = ++count, ids = (x) => `cbNew${n}-${x}`, tn = (k, v) => t(`coord.new.${k}`, v);
-  const options = { ownerName: config?.ownerName ?? '', root: config?.root ?? '' };
+  const options = { ownerName: config?.ownerName ?? '', root: config?.root ?? '', lang };
   const projects = (config?.projects ?? []).filter((p) => !p.private);   // the name of a private project is never offered
   let faces = [], errorOn = null;
   const button = (text, on, { cls = '', ic = null, attrs = {}, key = null } = {}) =>

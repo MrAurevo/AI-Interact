@@ -1,7 +1,7 @@
 // The cards of the Coordination view: one per mission, from the coordination folders and from the missions declared in the root.
 // Pure (no DOM), tested by tests/js/coordination-board.test.mjs. What the documents do not say stays unknown: no percentage, no
 // presence and no reading is ever supposed. A message is proposed only when the document it names was in the last listing.
-import { OUTSIDE_FR, SHORT_FR } from './frame-fr.js';
+import { frameOf } from './frame-en.js';
 import { groupOf, personOf, projectOf, topicOf, val } from './model.js';
 import { baseName, fileName } from './start.js';
 import { alertsOf } from './alerts-model.js';
@@ -96,10 +96,10 @@ export function aisOf(cards) {
 const has = (card, name) => !!name && card.files.some((f) => f.name === name);
 
 /** The short messages of a card: `{ kind, to, doc, text, now }`. `to` is null when it is up to the owner to choose who takes over.
- *  `now`: the documents say this one is due; the others stay available. Closed missions only keep their result. */
-export function messagesOf(card) {
+ *  `lang`: the language of the app. `now`: the documents say this one is due; the others stay available. Closed missions only keep their result. */
+export function messagesOf(card, lang = 'en') {
   if (!card.folder) return [];
-  const out = [], S = SHORT_FR;
+  const out = [], S = frameOf(lang).SHORT;
   const add = (kind, to, doc, now, text = S[kind]) => { if (has(card, doc)) out.push({ kind, to, doc, now, text: `${text}\n${join(card.folder, doc)}` }); };
   const lead = card.members.find((m) => m.lead)?.name ?? null;
   const ended = card.closed || card.state === 'validated';
@@ -138,8 +138,8 @@ export function historyOf(card, now = Date.now(), events = []) {
 export const outsideDocs = (card, member) => [member.resume, member.mission, 'REGLES.md', 'MISSION.md', 'TASKS.md'].filter((n, i, all) => has(card, n) && all.indexOf(n) === i);
 
 /** One text with those documents in full. `docs`: `[{ name, text }]`. */
-export function outsideText(member, docs) {
-  const F = OUTSIDE_FR;
+export function outsideText(member, docs, lang = 'en') {
+  const F = frameOf(lang).OUTSIDE;
   return [F.intro(member.name), F.rules.map((r) => `- ${r}`).join('\n'), F.back(`RETOUR-${member.key}.md`),
     ...docs.map((d) => `===== ${F.doc(d.name)} =====\n${d.text.trim()}\n===== ${F.end(d.name)} =====`)].join('\n\n');
 }

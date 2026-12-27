@@ -49,12 +49,12 @@ export function openDoc({ t, api, toast, card, name, opener, onClose = () => {} 
   return w.d;
 }
 
-export function openOutside({ t, api, toast, card, member, opener, onClose = () => {} }) {
+export function openOutside({ t, api, lang = () => 'en', toast, card, member, opener, onClose = () => {} }) {
   const w = frame({ t, title: t('coord.b.outsideFor', { name: member.name }), opener, onClose });
   w.body.append(h('p', { cls: 'cb-hint', text: t('coord.b.opening') }));
   const names = outsideDocs(card, member);
   // One document that cannot be read stops it all: the AI would work on half of its instructions without knowing.
-  Promise.all(names.map((n) => api.readDoc(card.docs, n))).then((docs) => { if (w.d.isConnected) fill(w, { t, toast, text: outsideText(member, docs), found: foundIn(docs), several: true }); },
+  Promise.all(names.map((n) => api.readDoc(card.docs, n))).then((docs) => { if (w.d.isConnected) fill(w, { t, toast, text: outsideText(member, docs, lang()), found: foundIn(docs), several: true }); },
     (e) => { w.body.replaceChildren(h('p', { cls: 'cb-hint', attrs: { role: 'alert' }, text: reason(t, e) })); });
   return w.d;
 }

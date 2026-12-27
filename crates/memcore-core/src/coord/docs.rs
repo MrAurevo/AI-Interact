@@ -220,7 +220,7 @@ fn header_parts(header: &str, owner_name: &str) -> (Vec<char>, Option<String>, b
                     letters.push(c);
                 }
             }
-            _ if tok == "à" => range = true,
+            _ if tok == "à" || tok == "to" => range = true,
             _ if tok == "et" || tok == "and" => {}
             _ => {
                 if owner.is_none() {

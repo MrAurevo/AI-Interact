@@ -1,7 +1,7 @@
 // "Go on or hand over": the text of a takeover document, and the checks before a mission is closed.
 // Pure (no DOM), tested by tests/js/coordination-resume.test.mjs. The text only repeats what the documents say, with where it comes
-// from; what they do not say is written as unknown. It is in French, like the documents (frame-fr.js).
-import { RESUME_FR as F, SHORT_FR } from './frame-fr.js';
+// from; what they do not say is written as unknown. It is in the language of the app (frame-en.js, frame-fr.js).
+import { frameOf } from './frame-en.js';
 import { alertsOf } from './alerts-model.js';
 import { LEVELS, historyOf, join, kindOf, presenceOf } from './board-model.js';
 import { fileName } from './start.js';
@@ -58,70 +58,72 @@ export function resumeName(draft, card, now = Date.now(), taken = false) {
   return `${base}-${local(now).replace(/[-:]/g, '').replace(' ', '-')}.md`;
 }
 
-const bullets = (list, none = F.none) => (list.length ? list.map((x) => `- ${x}`) : [`- ${none}`]);
+const bullets = (list, none) => (list.length ? list.map((x) => `- ${x}`) : [`- ${none}`]);
 const nameIn = (card, key) => card.members.find((m) => m.key === key)?.name ?? key;
 
-function lotLine(card, l) {
-  const more = [l.owners.length ? l.owners.map((k) => nameIn(card, k)).join(', ') : F.nobody, F.states[l.state] ?? F.states.unknown, l.files && `${F.files} : ${l.files}`, l.depends && `${F.after} : ${l.depends}`, l.check && `${F.check} : ${l.check}`];
-  return `${F.lot} ${l.id}${l.result ? `, ${l.result}` : ''} (${more.filter(Boolean).join(' ; ')})`;
+function lotLine(F, card, l) {
+  const more = [l.owners.length ? l.owners.map((k) => nameIn(card, k)).join(', ') : F.nobody, F.states[l.state] ?? F.states.unknown, l.files && `${F.files}${F.colon}${l.files}`, l.depends && `${F.after}${F.colon}${l.depends}`, l.check && `${F.check}${F.colon}${l.check}`];
+  return `${F.lot} ${l.id}${l.result ? `, ${l.result}` : ''} (${more.filter(Boolean).join(F.semi)})`;
 }
 /** The reader gives `codex` for a known AI: the document shows the name it has in the mission. */
 function holder(card, owner) {
   const same = card.members.filter((m) => kindOf(m.name) === kindOf(owner));
   return card.members.find((m) => m.key === fileName(owner))?.name ?? (same.length === 1 ? same[0].name : owner);
 }
-const heldLine = (card, r) => `${holder(card, r.owner)} : ${r.include.join(', ')}${r.exclude?.length ? `, ${F.except} ${r.exclude.join(', ')}` : ''}${r.state === 'ok' ? '' : ` (${F.unclear})`}`;
+const heldLine = (F, card, r) => `${holder(card, r.owner)}${F.colon}${r.include.join(', ')}${r.exclude?.length ? `, ${F.except} ${r.exclude.join(', ')}` : ''}${r.state === 'ok' ? '' : ` (${F.unclear})`}`;
 
 /** The whole document. Facts first, then what to do, then the documents to read. */
-export function composeResume(draft, card, snap, { now = Date.now(), ownerName = '', root = '' } = {}) {
+export function composeResume(draft, card, snap, { now = Date.now(), ownerName = '', root = '', lang = 'en' } = {}) {
+  const F = frameOf(lang).RESUME;
   const from = draft.from ? card.members.find((m) => m.key === draft.from) ?? null : null, to = line(draft.to) || F.other;
   const lead = card.members.find((m) => m.lead) ?? null, takesLead = !!from?.lead, owner = line(ownerName) || F.owner;
   const lots = from && !takesLead ? mine(card, from) : card.lots;
   const ended = lots.filter((l) => ENDED.has(l.state)), left = lots.filter((l) => !ENDED.has(l.state));
   const people = from && !takesLead ? [from] : card.members;
   const last = historyOf(card, now, snap?.history ?? [])[0] ?? null;
-  const held = heldBy(card, snap, from && !takesLead ? from : null).map((r) => heldLine(card, r));
+  const held = heldBy(card, snap, from && !takesLead ? from : null).map((r) => heldLine(F, card, r));
   const doc = (n) => join(card.folder, n);
   const key = from ? fileName(to) : null, back = `RETOUR-${key}.md`, back0 = key && has(card, back);
   const main = ['REGLES.md', 'TASKS.md', 'MISSION.md', 'DECISIONS.md', 'ARCHITECTURE.md', 'LOCKS.json'].filter((n) => has(card, n));
   const own = people.flatMap((m) => [m.mission, m.report]).filter((n) => n && has(card, n));
-  const stops = people.filter((m) => m.state === 'blocked' || m.state === 'decision').map((m) => `${m.name}, ${F.states[m.state]} : ${m.note ?? F.seeReport(m.report ?? 'TASKS.md')}`)
-    .concat(lots.filter((l) => !l.owners.length && (l.state === 'blocked' || l.state === 'decision')).map((l) => lotLine(card, l)));
-  const reports = people.filter((m) => m.report).map((m) => `${m.name} : ${F.states[m.reportState] ?? F.states.unknown}${m.reportMs ? `, ${local(m.reportMs)}` : ''}, ${F.inDoc} ${m.report}`);
-  const event = (e) => (e.kind === 'file' ? F.fileChanged(e.name) : `${e.who ?? F.mission} : ${F.states[e.state] ?? F.states.unknown}${e.kind === 'seen' ? F.noticed : ''}`);
+  const stops = people.filter((m) => m.state === 'blocked' || m.state === 'decision').map((m) => `${m.name}, ${F.states[m.state]}${F.colon}${m.note ?? F.seeReport(m.report ?? 'TASKS.md')}`)
+    .concat(lots.filter((l) => !l.owners.length && (l.state === 'blocked' || l.state === 'decision')).map((l) => lotLine(F, card, l)));
+  const reports = people.filter((m) => m.report).map((m) => `${m.name}${F.colon}${F.states[m.reportState] ?? F.states.unknown}${m.reportMs ? `, ${local(m.reportMs)}` : ''}, ${F.inDoc} ${m.report}`);
+  const event = (e) => (e.kind === 'file' ? F.fileChanged(e.name) : `${e.who ?? F.mission}${F.colon}${F.states[e.state] ?? F.states.unknown}${e.kind === 'seen' ? F.noticed : ''}`);
   const level = levelsAbove(card).includes(draft.level) ? draft.level : null;
   const steps = !from ? F.stepsResume : takesLead ? F.stepsLead(from.name) : F.stepsTakeover(from.name, lead?.name ?? F.theLead);
   return [
     `# ${card.id || F.noId} | ${from ? F.titleFor(to, from.name) : F.title}`, '',
     from ? F.introFor(to, from.name, takesLead) : F.intro,
     F.madeBy(local(now)), '',
-    `- ${F.goal} : ${line(card.title) || F.unknown}${main.includes('REGLES.md') || main.includes('MISSION.md') ? `. ${F.goalIn(main.includes('REGLES.md') ? 'REGLES.md' : 'MISSION.md')}` : ''}`,
-    `- ${F.place} : ${card.projectName ? `${line(card.projectName)}, ` : ''}\`${card.folder}\``,
-    `- ${F.lead} : ${takesLead ? to : lead?.name ?? F.unknown}`,
-    `- ${F.level} : ${F.levels[card.level] ?? F.unknown}`,
-    `- ${F.state} : ${F.states[card.state] ?? F.states.unknown}${card.progress ? `, ${F.count(card.progress.done, card.progress.total)}` : `, ${F.noCount}`}`,
-    `- ${F.last} : ${last ? `${local(last.ms)}, ${event(last)}` : F.unknown}`,
-    '', `## ${F.ended}`, ...bullets(ended.map((l) => lotLine(card, l)), lots.length ? F.none : F.noTable),
-    '', `## ${F.left}`, ...bullets(left.map((l) => lotLine(card, l)), lots.length ? F.none : F.noTable),
-    '', `## ${F.reports}`, ...bullets(reports), F.reportsHint,
+    `- ${F.goal}${F.colon}${line(card.title) || F.unknown}${main.includes('REGLES.md') || main.includes('MISSION.md') ? `. ${F.goalIn(main.includes('REGLES.md') ? 'REGLES.md' : 'MISSION.md')}` : ''}`,
+    `- ${F.place}${F.colon}${card.projectName ? `${line(card.projectName)}, ` : ''}\`${card.folder}\``,
+    `- ${F.lead}${F.colon}${takesLead ? to : lead?.name ?? F.unknown}`,
+    `- ${F.level}${F.colon}${F.levels[card.level] ?? F.unknown}`,
+    `- ${F.state}${F.colon}${F.states[card.state] ?? F.states.unknown}${card.progress ? `, ${F.count(card.progress.done, card.progress.total)}` : `, ${F.noCount}`}`,
+    `- ${F.last}${F.colon}${last ? `${local(last.ms)}, ${event(last)}` : F.unknown}`,
+    '', `## ${F.ended}`, ...bullets(ended.map((l) => lotLine(F, card, l)), lots.length ? F.none : F.noTable),
+    '', `## ${F.left}`, ...bullets(left.map((l) => lotLine(F, card, l)), lots.length ? F.none : F.noTable),
+    '', `## ${F.reports}`, ...bullets(reports, F.none), F.reportsHint,
     '', `## ${F.decisions}`, `- ${has(card, 'DECISIONS.md') ? F.decisionsIn('DECISIONS.md') : F.decisionsIn(main.includes('TASKS.md') ? 'TASKS.md' : 'MISSION.md')}`,
     '', `## ${F.stops}`, ...bullets(stops, F.noneSaid),
     '', `## ${F.held}`, ...(held.length || card.heldSure !== false ? bullets(held, F.noneSaid) : []), ...(card.heldSure === false ? [`- ${F.heldUnsure}`] : []),
     ...(from ? [draft.stopped === true ? F.free(owner, from.name) : F.notFree(owner, from.name)] : [F.heldHint(owner)]),
-    ...(level ? ['', `## ${F.up}`, F.upTo(owner, F.levels[level]), ...bullets(F.upSteps[level])] : []),
+    ...(level ? ['', `## ${F.up}`, F.upTo(owner, F.levels[level]), ...bullets(F.upSteps[level], F.none)] : []),
     ...(text(draft.notes) ? ['', `## ${F.notes(owner)}`, text(draft.notes)] : []),
     '', `## ${F.next}`, ...steps.map((s, i) => `${i + 1}. ${s}`),
-    '', `## ${F.read}`, ...bullets([...new Set([...main, ...own])].map(doc)), ...(root ? [`- ${F.commonRules(join(root, 'BINOME.md'))}`] : []),
+    '', `## ${F.read}`, ...bullets([...new Set([...main, ...own])].map(doc), F.none), ...(root ? [`- ${F.commonRules(join(root, 'BINOME.md'))}`] : []),
     ...(from && !takesLead ? ['', back0 ? F.backAgain(doc(back)) : F.back(doc(back), card.id, key.toLowerCase())] : []), '',
   ].join('\n');
 }
 
 /** The messages to pass on once the document exists: one for the AI that takes over, one for the lead who has to know. */
-export function resumeMessages(draft, card, name) {
+export function resumeMessages(draft, card, name, lang = 'en') {
+  const S = frameOf(lang).SHORT;
   const path = join(card.folder, name), from = card.members.find((m) => m.key === draft.from), lead = card.members.find((m) => m.lead);
-  if (!from) return [{ kind: 'resume', to: null, text: `${SHORT_FR.resume}\n${path}` }];
-  const out = [{ kind: 'takeover', to: line(draft.to), text: `${SHORT_FR.takeover(from.name)}\n${path}` }];
-  if (!from.lead && lead) out.push({ kind: 'replaced', to: lead.name, text: `${SHORT_FR.replaced(from.name, line(draft.to))}\n${path}` });
+  if (!from) return [{ kind: 'resume', to: null, text: `${S.resume}\n${path}` }];
+  const out = [{ kind: 'takeover', to: line(draft.to), text: `${S.takeover(from.name)}\n${path}` }];
+  if (!from.lead && lead) out.push({ kind: 'replaced', to: lead.name, text: `${S.replaced(from.name, line(draft.to))}\n${path}` });
   return out;
 }
 
@@ -146,9 +148,10 @@ export function closingOf(card, snap) {
   ];
 }
 /** The message that asks the lead to check and close. */
-export function closeMessage(card, snap) {
+export function closeMessage(card, snap, lang = 'en') {
+  const S = frameOf(lang).SHORT;
   const doc = ['TASKS.md', 'MISSION.md'].find((n) => has(card, n));
-  return doc && card.folder && !card.closed ? { kind: 'close', to: card.members.find((m) => m.lead)?.name ?? null, doc, now: closingOf(card, snap).every((x) => x.ok !== false), text: `${SHORT_FR.close}\n${join(card.folder, doc)}` } : null;
+  return doc && card.folder && !card.closed ? { kind: 'close', to: card.members.find((m) => m.lead)?.name ?? null, doc, now: closingOf(card, snap).every((x) => x.ok !== false), text: `${S.close}\n${join(card.folder, doc)}` } : null;
 }
 
 /** The names ticked by each choice of the cleaning window. Locked documents never are. */

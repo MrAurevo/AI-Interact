@@ -146,13 +146,13 @@ export function createBoard(v) {
   }
   function messages(c) {
     if (!c.folder) return [h('p', { cls: 'cb-hint', text: tb('noFolder') })];
-    const all = messagesOf(c), now = all.filter((m) => m.now), rest = all.filter((m) => !m.now);
+    const all = messagesOf(c, v.lang()), now = all.filter((m) => m.now), rest = all.filter((m) => !m.now);
     const outside = c.members.filter((m) => outsideDocs(c, m).some((n) => n === m.mission || n === m.resume));
     return [
       now.length ? null : h('p', { cls: 'cb-hint', text: tb(all.length ? 'nothingDue' : 'noMessage') }), ...now.map((m) => message(c, m)),
       rest.length ? h('details', { cls: 'cb-more', dataset: { keep: 'rest' } }, h('summary', { text: tb('others', { n: rest.length }), dataset: { fk: 'msg-rest' } }), rest.map((m) => message(c, m))) : null,
       outside.length && !c.closed ? h('details', { cls: 'cb-more', dataset: { keep: 'outside' } }, h('summary', { text: tb('outside'), dataset: { fk: 'msg-outside' } }), h('p', { cls: 'cb-hint', text: tb('outsideHint') }),
-        h('div', { cls: 'cb-btnrow' }, outside.map((m) => btn(tb('outsideFor', { name: m.name }), (e) => { dialog = openOutside({ t, api, toast, card: c, member: m, opener: e.currentTarget, onClose: () => { dialog = null; } }); }, { key: `outside-${m.key}` })))) : null,
+        h('div', { cls: 'cb-btnrow' }, outside.map((m) => btn(tb('outsideFor', { name: m.name }), (e) => { dialog = openOutside({ t, api, lang: v.lang, toast, card: c, member: m, opener: e.currentTarget, onClose: () => { dialog = null; } }); }, { key: `outside-${m.key}` })))) : null,
       c.private ? h('p', { cls: 'cb-hint' }, icon('lock'), tb('privatePath')) : null,
     ];
   }
@@ -180,7 +180,7 @@ export function createBoard(v) {
   function closing(c) {
     if (!c.folder) return [h('p', { cls: 'cb-hint', text: tb('noFolder') })];
     if (c.closed) return [h('p', { cls: 'cb-hint', text: t(c.state === 'cancelled' ? 'coord.c.cancelled' : 'coord.c.closed') }), h('div', { cls: 'cb-btnrow' }, btn(t('coord.c.open'), (e) => care(openTidy, c, e), { key: 'tidy' })), h('p', { cls: 'cb-hint', text: t('coord.c.never') })];
-    const list = closingOf(c, v.snap()), m = closeMessage(c, v.snap()), kind = (x) => (x.ok === null ? 'unknown' : x.ok ? 'yes' : 'no');
+    const list = closingOf(c, v.snap()), m = closeMessage(c, v.snap(), v.lang()), kind = (x) => (x.ok === null ? 'unknown' : x.ok ? 'yes' : 'no');
     return [h('p', { cls: 'cb-hint', text: t(list.every((x) => x.ok !== false) ? 'coord.k.ready' : 'coord.k.notYet') }),
       h('ul', { cls: 'cb-checks' }, list.map((x) => h('li', { cls: `is-${kind(x)}` }, icon(x.ok === null ? 'help' : x.ok ? 'check' : 'cross'), h('span', {}, h('span', { cls: 'cb-sr', text: `${t(`coord.k.${kind(x)}`)} : ` }), t(`coord.k.${x.key}`), x.list.length ? h('span', { cls: 'cb-muted', text: ` ${x.list.join(', ')}` }) : null)))),
       m ? message(c, m) : null, h('p', { cls: 'cb-hint', text: t('coord.k.hint') })];

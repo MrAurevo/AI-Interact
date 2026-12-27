@@ -1,4 +1,5 @@
-//! Words looked for in the coordination documents. They are written in French, so the patterns are French too.
+//! Words looked for in the coordination documents. They are written in French, so most patterns are French too; a smaller
+//! set reads English, and says nothing whenever a sentence leaves a doubt.
 use regex::Regex;
 use std::sync::OnceLock;
 
@@ -27,8 +28,19 @@ struct W {
     aside: Regex,
     /// A sentence that takes back the one before it.
     undone: Regex,
+    /// The same questions for a sentence in English.
+    en: English,
     status: Vec<(&'static str, Regex)>,
     report: Regex,
+}
+
+struct English {
+    /// The words that make a sentence worth reading.
+    about: Regex,
+    doubt: Regex,
+    not_done: Regex,
+    describes: Regex,
+    undone: Regex,
 }
 
 /// Words that may stand between "installation" and the word that says what became of it.
@@ -84,18 +96,27 @@ fn w() -> &'static W {
             half: re(r"\bn['’](?:est|a|ont|était|avait) {IN}"),
             aside: re(r"(\p{L}+) d['’]installation\b"),
             undone: re(&undone),
+            en: English {
+                about: re(r"\b(?:un)?installed\b"),
+                // A condition, a plan, a request, a check to make, a part of it, or something undone afterwards: nothing can be said.
+                doubt: re(r"\?|\b(?:if|when|once|until|unless|whether|before|after|should|would|could|might|may|can|must|will|shall|be|being|get|gets|supposed|expected|probably|maybe|perhaps|partly|partially|mostly|almost|nearly|half|hardly|only|except|errors?|then|but|removed|reverted|rolled back|rollback|undone|check|verify|confirm|sure|ensure|says?|claims?|needs?|wants?|ready to|asked|request(?:ed)?|approv\w+|authori[sz]\w+|allowed|agreement|pending|waiting|awaiting|planned|scheduled|tomorrow|later|soon|next|goal|todo|in theory|\d{1,2} ?%)\b"),
+                not_done: re(r"(?:\b(?:not|never|nothing|none|no longer)\b|n['’]t\b)[^,;:.|]{0,30}\binstalled\b|\buninstalled\b|\binstalled ?[:=] ?(?:no|not yet|false)\b"),
+                // "the installed version", "no installed file": the word describes something.
+                describes: re(r"\b(?:the|an?|this|that|its|our|your|any|each|every|no|already|currently)(?: \w+)? installed\b(?: \w+)?|\binstalled (?:version|versions|app|application|copy|one|files?|packages?|tools?)\b"),
+                undone: re(r"^[ |—–-]*(?:(?:then|later|but|and),? )?(?:it was |was |since )?(?:uninstalled|removed|reverted|rolled back|undone|cancelled|canceled|no longer|not any more|false)\b"),
+            },
             // First match wins in this order.
             status: vec![
-                ("cancelled", re(r"\b(?:annulée?s?|abandonnée?s?|renoncé)\b")),
-                ("blocked", re(r"\b(?:bloquée?s?|bloque|blocage|bloquant)\b")),
-                ("waiting_approval", re(r"accord (?:d['’]\w+ |du propriétaire )?(?:demandé|attendu)|attend (?:l['’](?:accord|autorisation)|la décision)|à décider|en attente d['’](?:accord|approbation)|décision d['’]\w+ attendue|autorisation (?:demandée|attendue)")),
-                ("waiting_review", re(r"relecture (?:\w+ ){0,2}(?:demandée|attendue)|en attente de relecture|à relire|revue (?:demandée|attendue)|en relecture")),
-                ("in_progress", re(r"\b(?:en cours|lancée?s?|démarrée?s?|commencée?s?)\b")),
-                ("planned", re(r"\b(?:prévue?s?|à faire|planifiée?s?|à venir|à programmer)\b")),
-                ("completed", re(r"\b(?:terminée?s?|finie?s?|closes?|validée?s?|réussies?|fermée?s?)\b")),
-                ("ready", re(r"\b(?:prête?s?|à lancer|peut commencer)\b")),
+                ("cancelled", re(r"\b(?:annulée?s?|abandonnée?s?|renoncé|cancell?ed|abandoned)\b")),
+                ("blocked", re(r"\b(?:bloquée?s?|bloque|blocage|bloquant|blocked)\b")),
+                ("waiting_approval", re(r"accord (?:d['’]\w+ |du propriétaire )?(?:demandé|attendu)|attend (?:l['’](?:accord|autorisation)|la décision)|à décider|en attente d['’](?:accord|approbation)|décision d['’]\w+ attendue|autorisation (?:demandée|attendue)|\b(?:a?waiting)(?: for)? (?:\S+ ){0,2}(?:approval|agreement|decision|go-ahead)\b|\b(?:approval|decision) (?:needed|required|requested|pending)\b")),
+                ("waiting_review", re(r"relecture (?:\w+ ){0,2}(?:demandée|attendue)|en attente de relecture|à relire|revue (?:demandée|attendue)|en relecture|\b(?:a?waiting)(?: for)? (?:\S+ ){0,2}review\b|\b(?:in|under) review\b|\breview (?:needed|required|requested|pending)\b")),
+                ("in_progress", re(r"\b(?:en cours|lancée?s?|démarrée?s?|commencée?s?|in progress|started|ongoing|under ?way)\b")),
+                ("planned", re(r"\b(?:prévue?s?|à faire|planifiée?s?|à venir|à programmer|planned|scheduled|to do)\b")),
+                ("completed", re(r"\b(?:terminée?s?|finie?s?|closes?|validée?s?|réussies?|fermée?s?|completed|finished|done|validated|closed)\b")),
+                ("ready", re(r"\b(?:prête?s?|à lancer|peut commencer|ready|can start)\b")),
             ],
-            report: re(r"\bvoir ([A-Za-z0-9][A-Za-z0-9._-]*\.md)\b"),
+            report: re(r"\b(?:voir|see) ([A-Za-z0-9][A-Za-z0-9._-]*\.md)\b"),
         }
     })
 }
@@ -336,6 +357,23 @@ fn install_state(said: &str) -> Install {
     }
 }
 
+/// The same for a sentence in English, `None` whenever it is not plain.
+fn installed_en(said: &str) -> Option<bool> {
+    let en = &w().en;
+    let said = plain(said);
+    if !en.about.is_match(&said) || en.doubt.is_match(&said) {
+        return None;
+    }
+    let missing = en.not_done.is_match(&said);
+    let rest = en.not_done.replace_all(&said, " ");
+    let rest = en.describes.replace_all(&rest, " ");
+    match (missing, en.about.is_match(&rest)) {
+        (true, false) => Some(false),
+        (false, true) => Some(true),
+        _ => None,
+    }
+}
+
 /// "Installed or not" of a line, sentence by sentence: `(mission id, true = installed)`.
 /// A sentence naming two missions, or one that is not clear, is left out.
 pub fn installed(line: &str) -> Vec<(String, bool)> {
@@ -357,11 +395,11 @@ pub fn installed(line: &str) -> Vec<(String, bool)> {
         };
         let Some(subject) = subject else { continue };
         let answer = i > 0 && ss[i - 1].text.trim_end().ends_with('?'); // to that question, not about the installation
-        if !answer && out.last() == Some(&(subject.clone(), true)) && w().undone.is_match(&plain(&s.said)) {
+        if !answer && out.last() == Some(&(subject.clone(), true)) && (w().undone.is_match(&plain(&s.said)) || w().en.undone.is_match(&plain(&s.said))) {
             out.pop(); // installed, then taken back: nothing sure
             continue;
         }
-        let Some(yes) = install_state(&s.said).settled() else { continue };
+        let Some(yes) = install_state(&s.said).settled().or_else(|| installed_en(&s.said)) else { continue };
         // A mission named only inside a longer quotation: the sentence may be about it.
         if ids.is_empty() && mission_ids(&s.text).iter().any(|x| *x != subject) {
             continue;
@@ -375,7 +413,10 @@ fn negated(s: &str, at: usize) -> bool {
     let before: Vec<char> = s[..at].chars().rev().take(14).collect();
     let before: String = before.into_iter().rev().collect::<String>().to_lowercase();
     let b = before.trim_end();
+    let word = |n: &str| b.strip_suffix(n).is_some_and(|x| !x.ends_with(char::is_alphanumeric));
     ["non", "pas", "jamais", "pas encore", "ni"].iter().any(|n| b.ends_with(n))
+        || ["not", "not yet", "never", "no", "be", "almost", "partly", "half"].iter().any(|n| word(n))
+        || ["n't", "n’t"].iter().any(|n| b.ends_with(n))
 }
 
 /// Status of a task bullet: the first status of the fixed order that one of its sentences says (the last such
@@ -482,6 +523,41 @@ mod tests {
         }
         // The trial gave 10 right, 5 left out, 5 wrong on this series.
         assert_eq!((good, silent, wrong), (16, 4, 0), "right, silent, wrong");
+    }
+
+    #[test]
+    fn english_sentences_are_read_and_a_doubt_says_nothing() {
+        let (yes, no) = (vec![("ATL-7", true)], vec![("ATL-7", false)]);
+        all(&[
+            ("ATL-7 installed on March 9 with the owner's consent.", yes.clone()),
+            ("ATL-7 | Fixed, 205 tests pass. Installed yesterday.", yes.clone()),
+            ("ATL-7 is installed and running.", yes.clone()),
+            ("ATL-7: the app is installed.", yes.clone()),
+            ("ATL-7 ready, not installed.", no.clone()),
+            ("ATL-7 is not yet installed.", no.clone()),
+            ("ATL-7 hasn't been installed.", no.clone()),
+            ("ATL-7 was never installed.", no.clone()),
+            ("ATL-7 uninstalled yesterday.", no.clone()),
+            ("ATL-7: nothing is installed.", no.clone()),
+            ("ATL-7 will be installed tomorrow.", vec![]),
+            ("ATL-7 to be installed.", vec![]),
+            ("ATL-7 installed?", vec![]),
+            ("If ATL-7 is installed, review it.", vec![]),
+            ("ATL-7 installed, then removed.", vec![]),
+            ("ATL-7 installed. Removed the same day.", vec![]),
+            ("ATL-7 partly installed.", vec![]),
+            ("ATL-7: the installed version did not change.", vec![]),
+            ("ATL-7: check that it is installed.", vec![]),
+            ("ATL-7: the note “not installed” is out of date.", vec![]),
+            ("ATL-7 installed. ATL-8 not installed.", vec![("ATL-7", true), ("ATL-8", false)]),
+        ]);
+        for (text, want) in [
+            ("In progress.", Some("in_progress")), ("Finished.", Some("completed")), ("Not finished.", None), ("To be done.", None), ("Waiting for the owner's approval.", Some("waiting_approval")),
+            ("Waiting for review.", Some("waiting_review")), ("Blocked by the server.", Some("blocked")), ("Cancelled.", Some("cancelled")), ("Not blocked, ready.", Some("ready")), ("Planned.", Some("planned")), ("Nothing to say.", None),
+        ] {
+            assert_eq!(deduce_status(text, false).map(|x| x.0), want, "{text}");
+        }
+        assert_eq!(report_of("Finished, see REVIEW.md").as_deref(), Some("REVIEW.md"));
     }
 
     #[test]

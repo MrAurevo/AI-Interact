@@ -56,7 +56,7 @@ export function renderCorner(box, model, mounted, opts = {}) {
     paintVerdict(m.cell, e, opts.t);
     paintLoop(m.cell, e, opts.t);
     paintDanger(m.cell, e, opts.t);
-    m.name.textContent = e.name; m.name.title = e.name;
+    m.name.textContent = m.name.title = !e.id && opts.t ? opts.t('corner.noSession') : e.name;
     const detail = detailText(e.detail, opts.t);
     m.detail.textContent = detail; m.detail.title = detail;
     m.handle.set(e.state, e.subagents);

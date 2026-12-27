@@ -17,8 +17,8 @@ Claude Code and Codex are the two that have been tried. The memory views need Cl
 
 ![AI-Interact demo](docs/media/ai-interact-demo.gif)
 
-Full demo video (about one minute): [docs/media/ai-interact-demo.mp4](docs/media/ai-interact-demo.mp4). It was recorded with
-1.0.0: three of the brain styles it shows have been replaced since, and what 2.0.0 adds is not in it.
+Full demo video (about one minute): [docs/media/ai-interact-demo.mp4](docs/media/ai-interact-demo.mp4). Both show made-up
+projects and sessions, in the English interface.
 
 AI-Interact is the **final version** of [ai-brain-visualizer](https://github.com/Mr-Aurevo-X/ai-brain-visualizer)
 and [Memory Core](https://github.com/Mr-Aurevo-X/Memory-Core): everything both of them did, in one app,
@@ -472,8 +472,8 @@ folder**, which is never read.
 Good to know:
 
 - The app sends nothing, starts no AI and never closes a job. A percentage counts finished tasks; without a clear count there is none.
-- **The messages and documents it prepares are in French**, whatever the language of the interface. You can edit them before copying.
-  Documents written in English with the status codes (`in_progress`, `waiting_review`, `completed`…) are read as well.
+- The messages and documents it prepares follow the language of the interface, English or French. You can edit them before copying.
+  Documents written in either language are read. The file names stay the same in both (`REGLES.md`, `RETOUR-….md`, `BILAN.md`).
 - Emergency stop: create an empty file `%LOCALAPPDATA%\AI-Interact\coordination.off`.
 
 ---
@@ -668,15 +668,18 @@ an untested build, the repository gives you **one prompt per system** in
 | Point | Windows today | Linux | macOS |
 |---|---|---|---|
 | Data folder | `%LOCALAPPDATA%\AI-Interact` | `~/.local/share/ai-interact` | `~/Library/Application Support/AI-Interact` |
+| Hook relay in the bundle | `ai-interact-hook.exe` | same without `.exe`: a small config file to add | same as Linux |
 | Package | NSIS installer | `.deb` / AppImage, or the bare binary | `.app` / `.dmg` |
 | Stopping a tool run | ends the whole process tree | process group | process group |
 | Open a finding in VS Code | `code.cmd` | `code` | `code` |
-| "Paths that no longer exist" check | local drives only | absolute paths, network mounts skipped | absolute paths, network shares skipped |
+| Folders the app accepts (code map, memory copy, Coordination view, Project health) | local drives only | absolute paths, network mounts refused: to adapt | absolute paths, network shares refused: to adapt |
+| Trash (undo, tidying a mission) | Recycle Bin | desktop trash: to add | Trash: to add |
+| Running a project diagnosis | your PowerShell script | not available | not available |
 | Transparent corner window | yes | needs a compositor | needs `macOSPrivateApi` |
 | Tray icon | yes | AppIndicator (GNOME: extension) | menu bar |
 | Global shortcuts | yes | X11; Wayland may block them | may need Accessibility access |
 
-The hook relay, the hooks install, browser mode, the tools and the whole interface are the same everywhere.
+The interface, the hooks install and browser mode need no change. Nobody has tried these ports yet.
 If your port works, an issue or a pull request with what you changed is welcome.
 
 ---

@@ -173,7 +173,7 @@ export function createFacesBoard(box, api) {
       paintVerdict(t.el, e, api.t);
       paintLoop(t.el, e, api.t);
       paintDanger(t.el, e, api.t);
-      t.name.textContent = e.name; t.name.title = e.name;
+      t.name.textContent = t.name.title = !e.id && api.t ? api.t('corner.noActive') : e.name;
       const detail = detailText(e.detail, api.t);
       t.detail.textContent = detail; t.detail.title = detail;
       t.handle.set(e.state, e.subagents);

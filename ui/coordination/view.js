@@ -79,6 +79,7 @@ export function createCoordinationView(host, { api, t, now = Date.now, faceKey =
 
   // ---- clock-driven texts (never rebuild the DOM)
   const agoText = (ms) => { const a = agoOf(ms, now()); return a ? t(a.key, { n: a.n }) : t('coord.never'); };
+  const appLang = () => document.documentElement.lang || 'en';
   const clock = (ms) => new Date(ms).toLocaleTimeString(document.documentElement.lang || undefined, { hour: '2-digit', minute: '2-digit' });
   const moment = (ms) => new Date(ms).toLocaleString(document.documentElement.lang || undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
   /** How long ago for two days, then the date. */
@@ -130,7 +131,7 @@ export function createCoordinationView(host, { api, t, now = Date.now, faceKey =
   const focusOn = (key) => body.querySelector(`[data-fk="${CSS.escape(key)}"]`)?.focus();
   function setMode(next) { mode = next; modeText(); forceRender(); }
   const board = createBoard({
-    t, btn, api, toast, now, when: whenText, moment, projectLabel, snap: () => snap, seen: () => seen, narrow: () => width < NARROW, redraw: forceRender, focus: focusOn, person, lang: () => document.documentElement.lang || 'en',
+    t, btn, api, toast, now, when: whenText, moment, projectLabel, snap: () => snap, seen: () => seen, narrow: () => width < NARROW, redraw: forceRender, focus: focusOn, person, lang: appLang,
     mark: async (ids, on) => { try { setSnap(await api.markAlerts(ids, on)); } catch (_) { toast(t('coord.form.failed'), true); } },
     showFiles: () => { setMode('full'); jumpCheck(); },
     showMission: (id) => { setMode('full'); const m = (snap?.missions ?? []).find((x) => x.id === id); if (m) folded.delete(groupOf(m, ownerName())); side = 'missions'; filter.project = ''; filter.agent = ''; select({ kind: 'mission', id }, null); focusOn(`mission-${id}`); },
@@ -458,13 +459,13 @@ export function createCoordinationView(host, { api, t, now = Date.now, faceKey =
 
   // ---- dialogs and settings
   function openDialog(id, opener) {
-    dialog = openHandoff({ host: document.body, t, snap, missionId: id, opener, toast, onClose: () => { dialog = null; } });
+    dialog = openHandoff({ host: document.body, t, lang: appLang(), snap, missionId: id, opener, toast, onClose: () => { dialog = null; } });
   }
 
   function openStartDialog() {
     if (startDialog) return;
     draft ??= newDraft();
-    startDialog = openStart({ host: document.body, t, api, draft, config: snap?.config ?? null, opener: bStart, onClose: () => { startDialog = null; } });
+    startDialog = openStart({ host: document.body, t, api, lang: appLang(), draft, config: snap?.config ?? null, opener: bStart, onClose: () => { startDialog = null; } });
   }
 
   /** A folder picked in Windows' own window fills a new line of the settings: the owner names it, says if it is private, and saves. */

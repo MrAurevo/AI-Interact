@@ -32,7 +32,7 @@ function node(tag, cls, text) {
 function faceSelect(value, label, onPick) {
   const sel = node('select', 'mc-select');
   sel.setAttribute('aria-label', label);
-  for (const [key, f] of Object.entries(FACES)) sel.append(new Option(f.name, key));
+  for (const key of Object.keys(FACES)) sel.append(new Option(t(`fstyle.name.${key}`), key));
   sel.value = value;
   sel.addEventListener('change', () => onPick(sel.value));
   return sel;
@@ -42,7 +42,7 @@ function faceSelect(value, label, onPick) {
  * `box` is the (empty) tab pane. api: { setFace(folder, face), setDefaultFace(face) } return promises;
  * the view redraws from update() once the settings come back, so a failed call changes nothing.
  */
-export function createFacesView(box, api) {
+export function createFacesView(box, api, { t }) {
   let sessions = [], settings = null, visible = false;
   let sig = '', selected = null;          // selected: normalized folder whose face the big preview shows
   let previews = [], big = null, bigKey = null, timer = 0, step = 0;
@@ -73,35 +73,35 @@ export function createFacesView(box, api) {
     const bigHost = node('div', 'fv-big');
     const label = node('p', 'mc-hint fv-bigcap');
     const sel = selected && rows.find((r) => normFolder(r.folder) === selected);
-    label.textContent = sel ? `Preview: ${sel.name}` : 'Preview: default face';
+    label.textContent = sel ? t('fstyle.preview', { x: sel.name }) : t('fstyle.previewDefault');
 
     const list = node('div', 'fv-rows');
-    if (!rows.length) list.append(node('p', 'mc-hint', 'No project folder yet. Folders appear here while a session runs in them.'));
+    if (!rows.length) list.append(node('p', 'mc-hint', t('fstyle.none')));
     for (const r of rows) {
       const key = normFolder(r.folder);
       const row = node('div', 'fv-row' + (key === selected ? ' is-selected' : '') + (r.active ? '' : ' is-idle'));
       const prev = node('div', 'fv-prev');
       const mounted = mountFace(prev, r.face); mounted.set('idle', 0); previews.push(mounted);
       const who = node('button', 'fv-who');
-      who.type = 'button'; who.title = 'Show this face in the large preview';
+      who.type = 'button'; who.title = t('fstyle.show');
       who.append(node('span', 'fv-name', r.name), node('small', 'fv-path', r.folder));
       who.addEventListener('click', () => { selected = key === selected ? null : key; render(); });
-      row.append(prev, who, faceSelect(r.face, `Face for ${r.name}`, (f) => api.setFace(r.folder, f)));
+      row.append(prev, who, faceSelect(r.face, t('fstyle.faceFor', { x: r.name }), (f) => api.setFace(r.folder, f)));
       if (r.custom) {
-        const reset = node('button', 'mc-btn', 'Use default'); reset.type = 'button';
+        const reset = node('button', 'mc-btn', t('fstyle.useDefault')); reset.type = 'button';
         reset.addEventListener('click', () => api.clearFace(r.folder));
         row.append(reset);
       }
       list.append(row);
     }
 
-    const defSel = faceSelect(faceFor('', settings), 'Default face', (f) => api.setDefaultFace(f));
+    const defSel = faceSelect(faceFor('', settings), t('fstyle.default'), (f) => api.setDefaultFace(f));
     box.replaceChildren(
-      node('h2', null, 'Default face'),
-      node('p', 'mc-hint', 'Used by every project folder without its own face.'),
+      node('h2', null, t('fstyle.default')),
+      node('p', 'mc-hint', t('fstyle.defaultHint')),
       defSel, bigHost, label,
-      node('h2', null, 'Project folders'),
-      node('p', 'mc-hint', 'One face per project folder, shared by all sessions in it. Click a name to preview it.'),
+      node('h2', null, t('fstyle.folders')),
+      node('p', 'mc-hint', t('fstyle.foldersHint')),
       list);
     syncBig(bigHost, rows);
   }
@@ -112,6 +112,8 @@ export function createFacesView(box, api) {
       if (next.settings) settings = next.settings;
       render();
     },
+    /** The language changed: written again. */
+    refresh() { sig = ''; render(); },
     /** Previews live only while the tab is shown. */
     show(on) {
       visible = !!on;

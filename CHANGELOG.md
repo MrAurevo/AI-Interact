@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- The whole app is now in English and in French. The messages and documents prepared by the Coordination view follow the
+  language of the interface, and it reads documents written in either language.
+- Translated too: the context gauge, scan results and project groups on the map, the face names, the compact window, the
+  window buttons, the tooltips and the names read by screen readers.
+- File and project labels overlap less on the brain.
+- The prompts for Linux and macOS were checked again against the 2.0.0 code.
+- New demo video and picture in the README: they show the current brain styles and what 2.0.0 added.
+
 ## 2.0.0
 
 The biggest update so far. AI-Interact no longer only shows what your AI sessions do: it helps you check their work, take it back,
@@ -71,7 +81,6 @@ changed, and the app can now write in a project folder, only when you click (see
 ### Known limits
 
 - The messages and documents prepared by the Coordination view are written in French, whatever the language of the interface.
-- The demo video and picture still show 1.0.0, with the three former styles.
 - **Undo** covers the files an AI changes with its file tools, not those changed by a command.
 
 ### Before you update

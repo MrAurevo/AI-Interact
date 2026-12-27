@@ -164,23 +164,40 @@ app (Rust + vanilla JS) written for Windows; the goal is a working local build f
    (tray icon), librsvg2, build tools, OpenSSL dev files, libxdo dev files.
 2. Clone the repository into <~/src/AI-Interact> (ask first if that folder exists).
 3. Make these changes, one small commit each, and show me each diff before committing:
-   a. Data folder (src-tauri/src/live.rs, the function that builds the data path from LOCALAPPDATA):
-      on non-Windows use $XDG_DATA_HOME/ai-interact, falling back to ~/.local/share/ai-interact. Keep
-      Windows unchanged. Do the same for the Memory Core import path just below it
-      (~/.local/share/memorycore), or skip the import when that folder does not exist.
-   b. Bundle targets (src-tauri/tauri.conf.json, bundle.targets is ["nsis"]): use ["deb", "appimage"],
-      or leave bundling off and run the binary directly.
+   a. Data folder, three places that must give exactly the same folder (add a test for it): Paths::from_env
+      in src-tauri/src/live.rs, data_dir in crates/memcore-hook/src/backup.rs and install_salt in
+      crates/memcore-hook/src/command.rs. On non-Windows use $XDG_DATA_HOME/ai-interact, falling back to
+      ~/.local/share/ai-interact. Keep Windows unchanged, and AIINTERACT_DATA first everywhere. In from_env,
+      do the same for the Memory Core import path (~/.local/share/memorycore), or skip the import when that
+      folder does not exist.
+   b. Bundle: src-tauri/tauri.conf.json bundles ../target/release/ai-interact-hook.exe, which does not exist
+      on Linux, so nothing builds. Create src-tauri/tauri.linux.conf.json (Tauri merges it on Linux only):
+      that resource set to null, "../target/release/ai-interact-hook": "ai-interact-hook" added, and
+      bundle.targets set to ["deb", "appimage"]. Leave tauri.conf.json as it is.
    c. Tool runner (crates/memcore-core/src/toolrun.rs, kill_tree): on Unix, start each tool in its own
       process group (std::os::unix::process::CommandExt::process_group(0)) and on stop/timeout kill the
       whole group (kill -TERM then -KILL on the negative pgid, via libc or nix), so child processes die too.
-   d. "Open the finding in VS Code" (src-tauri/src/tools.rs looks for code.cmd on the PATH): also look for
-      a plain `code` executable on non-Windows.
-   e. Memory health "paths that no longer exist" (is_local_disk and drive_is_local in src-tauri/src/live.rs,
-      is_local_disk_path in src-tauri/src/commands.rs): on non-Windows treat absolute paths as local, but
-      skip paths under network mounts if you can detect them (e.g. /proc/mounts types nfs, cifs, smb3, sshfs).
+   d. "Open the finding in VS Code" (open_in_code in src-tauri/src/tools.rs looks for code.cmd on the PATH):
+      also look for a plain `code` executable on non-Windows.
+   e. Local paths. The app only accepts folders with a drive letter: is_local_disk in
+      crates/memcore-core/src/health.rs, and drive_is_local in src-tauri/src/live.rs, which is always false
+      outside Windows. On non-Windows accept absolute paths, links resolved, and refuse network mounts (e.g.
+      /proc/mounts types nfs, cifs, smb3, sshfs). Write one shared rule and use it for: the code map
+      (code.rs), the memory copy (memcopy.rs), "Where was I?" (resume.rs), the hand-over (real_case in
+      handover.rs), the Coordination view (resolve_dir and is_full_path in coord.rs) and Project health
+      (resolve in projects.rs). Keep every refusal: forbidden folders, links that lead out, network places.
+      For "paths that no longer exist", path_re in health.rs also needs a pattern for Linux paths.
+   f. Trash (recycled in src-tauri/src/undo.rs answers "no_bin" on non-Windows): use the desktop trash, for
+      example `gio trash`, never a permanent deletion. "Undo what the AI did" and the tidying of a closed
+      mission in the Coordination view both use it: try it on made-up files only.
+   g. May stay unavailable, with a clear message: the folder window of "Start a coordination" (pick in
+      src-tauri/src/coord_pick.rs; typing the path works), running a diagnosis in Project health (it starts
+      Windows PowerShell; reading an existing report should work), "Go to the session" (app_session_roots in
+      src-tauri/src/control.rs only knows the Windows folders of the Claude app) and desktop notifications.
 4. Build: cargo build --release -p memcore-hook, then cargo tauri build (or cargo build --release -p
    ai-interact if bundling is off). Run cargo test --workspace and node --test tests/js/*.test.mjs; tests
-   that only fail because they use Windows paths may be marked #[cfg(windows)], tell me which ones.
+   that only fail because they use Windows paths or programs (cmd, PowerShell) may be marked #[cfg(windows)],
+   tell me which ones. If timed tests fail, run cargo test again with RUST_TEST_THREADS set to your core count.
 5. Start target/release/ai-interact and tell me what to check: tray icon (GNOME needs the AppIndicator
    extension), corner window transparency (needs a compositor), global shortcuts Ctrl+Alt+I / Ctrl+Alt+F
    (may not work on Wayland: try an X11 session or change the keys in settings.json), browser mode
@@ -200,10 +217,15 @@ Port AI-Interact (https://github.com/Mr-Aurevo-X/AI-Interact) to this Mac and bu
    (cargo install tauri-cli --version "^2" --locked). See https://v2.tauri.app/start/prerequisites/.
 2. Clone the repository into <~/src/AI-Interact> (ask first if that folder exists).
 3. Make these changes, one small commit each, and show me each diff before committing:
-   a. Data folder (src-tauri/src/live.rs, the function that builds the data path from LOCALAPPDATA):
-      on macOS use ~/Library/Application Support/AI-Interact. Keep Windows unchanged. Memory Core import
-      path just below it: ~/Library/Application Support/MemoryCore, or skip the import when it is missing.
-   b. Bundle targets (src-tauri/tauri.conf.json, bundle.targets is ["nsis"]): use ["app", "dmg"].
+   a. Data folder, three places that must give exactly the same folder (add a test for it): Paths::from_env
+      in src-tauri/src/live.rs, data_dir in crates/memcore-hook/src/backup.rs and install_salt in
+      crates/memcore-hook/src/command.rs. On macOS use ~/Library/Application Support/AI-Interact. Keep
+      Windows unchanged, and AIINTERACT_DATA first everywhere. Memory Core import path in from_env:
+      ~/Library/Application Support/MemoryCore, or skip the import when it is missing.
+   b. Bundle: src-tauri/tauri.conf.json bundles ../target/release/ai-interact-hook.exe, which does not exist
+      on macOS, so nothing builds. Create src-tauri/tauri.macos.conf.json (Tauri merges it on macOS only):
+      that resource set to null, "../target/release/ai-interact-hook": "ai-interact-hook" added, and
+      bundle.targets set to ["app", "dmg"]. Leave tauri.conf.json as it is.
    c. Transparent corner window (tauri.conf.json, the "compact" window has transparent: true): add
       "macOSPrivateApi": true under "app" and enable the matching tauri crate feature "macos-private-api"
       in src-tauri/Cargo.toml, or set transparent to false if I prefer not to use private APIs.
@@ -212,10 +234,22 @@ Port AI-Interact (https://github.com/Mr-Aurevo-X/AI-Interact) to this Mac and bu
       whole group, so child processes die too.
    e. "Open the finding in VS Code" (src-tauri/src/tools.rs looks for code.cmd): also look for `code`
       (installed from VS Code with "Shell Command: Install 'code' command in PATH").
-   f. Memory health "paths that no longer exist" (is_local_disk and drive_is_local in src-tauri/src/live.rs,
-      is_local_disk_path in src-tauri/src/commands.rs): on macOS treat absolute paths as local, but skip
-      /Volumes/* network shares if you can detect them.
+   f. Local paths. The app only accepts folders with a drive letter: is_local_disk in
+      crates/memcore-core/src/health.rs, and drive_is_local in src-tauri/src/live.rs, which is always false
+      outside Windows. On macOS accept absolute paths, links resolved, and refuse network shares under
+      /Volumes. Write one shared rule and use it for: the code map (code.rs), the memory copy (memcopy.rs),
+      "Where was I?" (resume.rs), the hand-over (real_case in handover.rs), the Coordination view (resolve_dir
+      and is_full_path in coord.rs) and Project health (resolve in projects.rs). Keep every refusal:
+      forbidden folders, links that lead out, network places. For "paths that no longer exist", path_re in
+      health.rs also needs a pattern for macOS paths.
    g. Shortcuts: the defaults Ctrl+Alt+I / Ctrl+Alt+F stay valid; offer me Cmd+Alt variants in settings.json.
+   h. Trash (recycled in src-tauri/src/undo.rs answers "no_bin" outside Windows): use the macOS Trash, never a
+      permanent deletion. "Undo what the AI did" and the tidying of a closed mission in the Coordination view
+      both use it: try it on made-up files only.
+   i. May stay unavailable, with a clear message: the folder window of "Start a coordination" (pick in
+      src-tauri/src/coord_pick.rs; typing the path works), running a diagnosis in Project health (it starts
+      Windows PowerShell; reading an existing report should work), "Go to the session" (app_session_roots in
+      src-tauri/src/control.rs only knows the Windows folders of the Claude app) and desktop notifications.
 4. Build: cargo build --release -p memcore-hook, then cargo tauri build. Run cargo test --workspace and
    node --test tests/js/*.test.mjs; tests that only fail because they use Windows paths may be marked
    #[cfg(windows)], tell me which ones.
