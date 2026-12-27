@@ -154,7 +154,7 @@ node --version   # optional
 ## Build it
 
 ```powershell
-git clone https://github.com/Mr-Aurevo-X/AI-Interact.git
+git clone https://github.com/MrAurevo/AI-Interact.git
 cd AI-Interact
 cargo build --release -p memcore-hook
 cargo tauri build
@@ -718,7 +718,7 @@ It is yours to change: new faces (`ui/faces/`), new brain styles (`ui/engine/`),
 
 AI-Interact is free and will stay free. If it is useful to you:
 
-- **Crypto donations**: addresses on [my GitHub profile](https://github.com/Mr-Aurevo-X#user-content-support);
+- **Crypto donations**: addresses on [my website](https://mraurevo.com/#support);
 - **Discord**: [Mr-Aurevo-X](https://discord.com/users/406891052516114442) for questions and ideas;
 - a ⭐ on the repository helps others find it.
 
