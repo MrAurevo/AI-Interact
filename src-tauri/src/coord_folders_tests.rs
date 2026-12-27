@@ -46,9 +46,11 @@ fn several_projects_and_missions_are_read_and_left_untouched() {
     let before = hashes(&a.join("AI-Coordination"));
     let c = on(&e, &[&a, &b]);
     let s = step(&c, T0);
+    let sub = |name: &str| Path::new("AI-Coordination").join(name).to_string_lossy().into_owned();
+    let (hub2, hub3) = (sub("HUB-2"), sub("HUB-3"));
     let mut got: Vec<(Option<&str>, &str, &str)> = s.body.folders.iter().map(|f| (f.project.as_deref(), f.sub.as_str(), f.info.id.as_str())).collect();
     got.sort();
-    assert_eq!(got, [(None, "OLD-1", "OLD-1"), (Some("p0"), "AI-Coordination", "HUB-1"), (Some("p0"), r"AI-Coordination\HUB-2", "HUB-2"), (Some("p1"), r"AI-Coordination\HUB-3", "HUB-1")]);
+    assert_eq!(got, [(None, "OLD-1", "OLD-1"), (Some("p0"), "AI-Coordination", "HUB-1"), (Some("p0"), hub2.as_str(), "HUB-2"), (Some("p1"), hub3.as_str(), "HUB-1")]);
     let f = s.body.folders.iter().find(|f| f.sub == "AI-Coordination").unwrap();
     assert_eq!(f.files.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["MISSION-CODEX.md", "TASKS.md"]);
     assert_eq!(f.info.progress.as_ref().unwrap().percent, 50);
@@ -78,8 +80,7 @@ fn links_and_forbidden_folders_are_not_followed() {
     fs::create_dir_all(&linked).unwrap();
     let inner = project(&e, "Inner", "");
     let join = |link: PathBuf, to: PathBuf| {
-        let ok = Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(&to).stdout(Stdio::null()).status().unwrap().success();
-        assert!(ok);
+        crate::live::tests::link_folder(&link, &to);
     };
     join(linked.join("AI-Coordination"), outside.join("AI-Coordination"));
     join(inner.join("AI-Coordination").join("OUT"), outside.join("AI-Coordination"));

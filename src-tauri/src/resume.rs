@@ -209,8 +209,7 @@ pub fn open_resume_folder(app: AppHandle, live: State<'_, Live>, session: String
 #[tauri::command]
 pub async fn open_resume_session(app: AppHandle, live: State<'_, Live>, session: String) -> Result<(), String> {
     let id = live.resume.get(&session)?.session;
-    let dir = |key: &str| std::env::var_os(key).map(PathBuf::from);
-    let roots = crate::control::app_session_roots(dir("LOCALAPPDATA").as_deref(), dir("APPDATA").as_deref());
+    let roots = crate::control::roots_now();
     let link = crate::control::app_link(&roots, &id)?;
     app.opener().open_url(link, None::<&str>).map_err(|e| format!("cannot open: {e}"))
 }

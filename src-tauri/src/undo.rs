@@ -274,6 +274,12 @@ struct Change<'a> {
     doubt: bool,
     /// The "something else changed it too" mark, once done.
     mixed: bool,
+    /// Who could read, change or run the file (Unix), used when it is no longer there.
+    mode: Option<u32>,
+}
+
+fn mode_of(rec: &Record) -> Option<u32> {
+    rec.head.get("mode").and_then(Value::as_u64).and_then(|m| u32::try_from(m).ok()).map(|m| m & 0o777)
 }
 
 fn new_id() -> String {
@@ -286,13 +292,28 @@ fn is_restore_id(s: &str) -> bool {
 }
 
 /// Next to the file, so that the last step is a rename on the same disk.
-fn write_beside(path: &Path, data: &[u8]) -> io::Result<PathBuf> {
+fn write_beside(path: &Path, data: &[u8], mode: Option<u32>) -> io::Result<PathBuf> {
     let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     fs::create_dir_all(dir)?;
     let tmp = dir.join(format!(".ai-interact-{}.tmp", new_id()));
     let done = (|| {
-        let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        let mut open = OpenOptions::new();
+        open.write(true).create_new(true);
+        #[cfg(unix)]
+        if mode.is_some() {
+            use std::os::unix::fs::OpenOptionsExt;
+            open.mode(0o600);   // the text of a private file is never readable by others, even for a moment
+        }
+        let mut f = open.open(&tmp)?;
         f.write_all(data)?;
+        // A disk without permissions (a USB stick) may refuse them: the content matters more.
+        #[cfg(unix)]
+        if let Some(mode) = mode {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = f.set_permissions(fs::Permissions::from_mode(mode));
+        }
+        #[cfg(not(unix))]
+        let _ = mode;
         f.sync_all()
     })();
     match done {
@@ -332,7 +353,7 @@ fn apply(store: &Store, c: &Change, bin: Bin) -> Result<(), &'static str> {
     // 2. The change itself. When it fails the file is as it was: the saved version is of no use.
     let changed = match c.put {
         None => bin(&path),
-        Some(data) => swap(&path, data, c.seen),
+        Some(data) => swap(&path, data, c.seen, c.mode),
     };
     if let Err(e) = changed {
         let _ = fs::remove_file(&saved);
@@ -348,15 +369,22 @@ fn apply(store: &Store, c: &Change, bin: Bin) -> Result<(), &'static str> {
     }
 }
 
-fn swap(path: &Path, data: &[u8], seen: &str) -> Result<(), &'static str> {
+fn swap(path: &Path, data: &[u8], seen: &str, mode: Option<u32>) -> Result<(), &'static str> {
     let failed = |e: io::Error| match e.raw_os_error() {
-        Some(32 | 33) => "in_use",
+        Some(32 | 33) if cfg!(windows) => "in_use",
         _ => "not_written",
     };
-    if fs::symlink_metadata(path).is_ok_and(|m| m.permissions().readonly()) {
+    let there = fs::symlink_metadata(path).ok();
+    if there.as_ref().is_some_and(|m| m.permissions().readonly()) {
         return Err("not_written");
     }
-    let tmp = write_beside(path, data).map_err(failed)?;
+    // The new file takes the place of the old one: a script stays a script, a private file stays private.
+    #[cfg(unix)]
+    let mode = {
+        use std::os::unix::fs::PermissionsExt;
+        there.map(|m| m.permissions().mode() & 0o777).or(mode)
+    };
+    let tmp = write_beside(path, data, mode).map_err(failed)?;
     // Last look: writing the new content took a moment.
     let done = match backup::fingerprint_of(path, None) {
         Ok(f) if f == seen => fs::rename(&tmp, path).map_err(|e| if e.kind() == io::ErrorKind::PermissionDenied { "in_use" } else { failed(e) }),
@@ -383,7 +411,7 @@ fn put_back(store: &Store, session: &str, p: &Pick, bin: Bin) -> Result<(), &'st
     }
     let (rec, data) = backup::read_record(&store.v0(session, &p.id)).ok_or("damaged")?;
     let put = matches!(rec.before, Before::Copied { .. }).then_some(data.as_slice());
-    apply(store, &Change { session, file: &p.id, path: &rec.path, put, seen: &p.seen, action: "back", doubt: shown.doubt.is_some(), mixed: false }, bin)
+    apply(store, &Change { session, file: &p.id, path: &rec.path, put, seen: &p.seen, action: "back", doubt: shown.doubt.is_some(), mixed: false, mode: mode_of(&rec) }, bin)
 }
 
 /// Takes back the version that a "Put back" replaced.
@@ -401,7 +429,7 @@ fn revert(store: &Store, p: &Pick, bin: Bin) -> Result<(), &'static str> {
     }
     let put = matches!(r.rec.before, Before::Copied { .. }).then_some(data.as_slice());
     let mixed = r.rec.head.get("mixed").and_then(Value::as_bool).unwrap_or(false);
-    apply(store, &Change { session: &session, file: &file, path: &r.rec.path, put, seen: &p.seen, action: "revert", doubt: false, mixed }, bin)
+    apply(store, &Change { session: &session, file: &file, path: &r.rec.path, put, seen: &p.seen, action: "revert", doubt: false, mixed, mode: mode_of(&r.rec) }, bin)
 }
 
 /// Each file on its own: one that fails does not stop the others, and is named.
@@ -459,9 +487,29 @@ pub(crate) fn recycled(path: &Path) -> Result<bool, &'static str> {
     Ok(unsafe { SHQueryRecycleBinW(root.as_ptr(), &mut info) } != 0 || info.i64NumItems > held)
 }
 
+/// The trash of the desktop, through `gio`: it refuses, and leaves the file, where there is no trash. Never a deletion.
 #[cfg(not(windows))]
-pub(crate) fn recycled(_path: &Path) -> Result<bool, &'static str> {
-    Err("no_bin")
+pub(crate) fn recycled(path: &Path) -> Result<bool, &'static str> {
+    use std::process::{Command, Stdio};
+    if !path.is_absolute() {
+        return Err("no_bin");
+    }
+    let done = Command::new("gio").args(["trash", "--"]).arg(path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).output();
+    let gone = fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
+    match done {
+        Ok(o) if o.status.success() && gone => Ok(true),
+        Ok(o) if o.status.success() => Err("in_use"),
+        // Gone although `gio` says it failed: the user is told to look.
+        Ok(_) if gone => Ok(false),
+        Ok(o) => {
+            log(&format!("trash refused: {}", String::from_utf8_lossy(&o.stderr).lines().next().unwrap_or("no reason given")));
+            Err("no_bin")
+        }
+        Err(e) => {
+            log(&format!("trash unavailable (gio): {e}"));
+            Err("no_bin")
+        }
+    }
 }
 
 // ---------------------------------------------------------------- commands

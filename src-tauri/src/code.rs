@@ -702,7 +702,7 @@ mod tests {
 
     #[test]
     fn drive_root_is_refused_as_code_root() {
-        for r in [r"C:\", r"D:/", r"E:\"] {
+        for r in if cfg!(windows) { [r"C:\", r"D:/", r"E:\"] } else { ["/", "//", "/./"] } {
             let e = check_root(Path::new(r), |_| true).unwrap_err();
             assert!(e.contains("drive root"), "{r}: {e}");
         }
@@ -728,6 +728,13 @@ mod tests {
             assert_eq!(k, vec![PathBuf::from(r"E:\Code")], "inner listed first is still dropped; drive roots refused");
             assert_eq!(n.len(), 3, "{n:?}");
             assert!(n.iter().filter(|m| m.contains("drive root refused, pick a subfolder")).count() == 2);
+        }
+        if !cfg!(windows) {
+            let list = ["/srv/Code", "/srv/Code/", "/srv/Code/app", "", "rel", "/srv/Work", "/srv/Codex", "/", r"\\server\share"].map(String::from);
+            let (kept, notices) = normalize_roots(&list);
+            assert_eq!(kept, ["/srv/Code", "/srv/Work", "/srv/Codex"].map(PathBuf::from));
+            assert_eq!(notices.len(), 6, "{notices:?}");
+            assert_eq!(normalize_roots(&["/srv/Code", "/srv/code"].map(String::from)).0.len(), 2, "the case counts");
         }
         assert!(normalize_roots(&[]).0.is_empty());
     }

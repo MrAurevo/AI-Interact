@@ -279,7 +279,8 @@ pub struct Finding {
 fn absolute(root: &Path, file: &str) -> String {
     let p = Path::new(file);
     let full = if p.is_absolute() { p.to_path_buf() } else { root.join(p) };
-    full.to_string_lossy().replace('/', "\\")
+    let full = full.to_string_lossy();
+    if cfg!(windows) { full.replace('/', "\\") } else { full.into_owned() }
 }
 
 fn text(v: &Value, key: &str) -> String {

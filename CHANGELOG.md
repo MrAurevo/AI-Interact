@@ -7,7 +7,10 @@
 - Translated too: the context gauge, scan results and project groups on the map, the face names, the compact window, the
   window buttons, the tooltips and the names read by screen readers.
 - File and project labels overlap less on the brain.
-- The prompts for Linux and macOS were checked again against the 2.0.0 code.
+- **Linux**: the app now builds and runs from this source. Tried on one PC (CachyOS, KDE Plasma, Wayland). Data goes to
+  `~/.local/share/ai-interact`, undo uses the desktop trash, notifications go through the desktop, and network mounts are refused like
+  network drives on Windows. Not available there: running a project diagnosis and the folder window. See the README.
+- The prompt for macOS was checked again against the 2.0.0 code.
 - New demo video and picture in the README: they show the current brain styles and what 2.0.0 added.
 
 ## 2.0.0

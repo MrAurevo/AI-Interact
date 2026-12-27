@@ -355,7 +355,8 @@ impl Engine {
     fn judge(&self, f: &ChangedFile, k: &str, said: &Said, s: &Span) -> Verdict {
         let mine: &[&Ann] = said.named.get(k).map(|v| v.as_slice()).unwrap_or(&[]);
         let own = f.holder.as_deref();
-        let date = f.date_ms.filter(|d| s.lo <= *d && *d <= s.hi);
+        // Dated just before the last look by a clock that is late: written right after it.
+        let date = f.date_ms.filter(|d| s.lo - TICK_MS <= *d && *d <= s.hi).map(|d| d.max(s.lo));
         let (a, b) = date.map_or((s.lo, s.hi), |d| (d, d));
         // The holder's announcement explains a write only near the time of that write: the view may have been closed for
         // hours since. The one of another agent counts anywhere since the last look: it asks for a check, it excuses nothing.

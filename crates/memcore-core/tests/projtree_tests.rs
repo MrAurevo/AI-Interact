@@ -60,7 +60,7 @@ fn a_slug_without_transcripts_is_decoded_from_the_folders_on_disk() {
         let real = base.join(d);
         let slug = project_slug(&real.to_string_lossy());
         let got = decode_slug(&slug).unwrap();
-        assert_eq!(got.to_lowercase(), real.to_string_lossy().replace('/', "\\").to_lowercase(), "{d}");
+        assert_eq!(got.to_lowercase(), { let r = real.to_string_lossy().to_lowercase(); if cfg!(windows) { r.replace('/', "\\") } else { r } }, "{d}");
     }
     // a folder that no longer exists: the deepest folder found plus the rest of the slug
     let gone = base.join("Work Space Games").join("Gone-Away");

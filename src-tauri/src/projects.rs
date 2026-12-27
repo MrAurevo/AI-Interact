@@ -5,7 +5,9 @@
 //! What may run: one PowerShell script, named in the settings by the user, with arguments fixed here. A report never
 //! chooses a command, an argument or a path. The page is application-only (never served in browser mode).
 
-use crate::live::{drive_is_absent, drive_is_local, log, now_ms, Live};
+use crate::live::{log, now_ms, Live};
+#[cfg(windows)]
+use crate::live::{drive_is_absent, drive_is_local};
 use memcore_core::codetree::is_link;
 use memcore_core::doctor::{self, Report};
 use memcore_core::toolrun::{run_tool_with, Progress};
@@ -170,6 +172,14 @@ fn apply_change(cur: &Settings, change: &Value) -> Option<Settings> {
 
 /// An absolute path on a local drive, links resolved: decided on the text first, so a network path is never touched.
 /// The error says whether the path is only missing (an unplugged disk included) rather than refused.
+#[cfg(not(windows))]
+fn resolve(raw: &str) -> Result<PathBuf, bool> {
+    memcore_place::resolve(Path::new(raw)).map_err(|e| e == memcore_place::Refusal::Missing)
+}
+
+/// An absolute path on a local drive, links resolved: decided on the text first, so a network path is never touched.
+/// The error says whether the path is only missing (an unplugged disk included) rather than refused.
+#[cfg(windows)]
 fn resolve(raw: &str) -> Result<PathBuf, bool> {
     let drive = |s: &str| {
         let b = s.as_bytes();
@@ -650,7 +660,7 @@ mod tests {
             (json!([]), "bad_value"),
             (json!({"reports": "relative\\folder"}), "reports_refused"),
             (json!({"reports": "\\\\server\\share"}), "reports_refused"),
-            (json!({"reports": text(&tmp.path().join("nope"))}), if cfg!(windows) { "reports_missing" } else { "reports_refused" }),
+            (json!({"reports": text(&tmp.path().join("nope"))}), "reports_missing"),
         ] {
             assert_eq!(p.set(bad.clone()).unwrap_err(), why, "{bad}");
         }
@@ -865,6 +875,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn the_command_line_is_fixed_and_holds_nothing_from_a_report() {
         let def = command(Path::new(r"D:\My Tools\Doctor.ps1"), Path::new(r"D:\data\running.json"), Options { ci: false, audit: true });
         assert!(def.command.ends_with("powershell.exe") && Path::new(&def.command).components().count() > 3, "a full path: {}", def.command);

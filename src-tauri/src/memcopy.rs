@@ -5,7 +5,7 @@
 //! name: nothing is ever overwritten. Conversations are never copied. Application-only (never served in browser mode).
 
 use crate::commands::{claude_md_list, is_local_disk_path};
-use crate::live::{drive_is_local, drive_is_removable, now_ms, Live};
+use crate::live::{drive_is_local, now_ms, Live};
 use memcore_core::codetree::is_link;
 use memcore_core::events::norm_path;
 use memcore_core::health::is_local_disk;
@@ -309,10 +309,13 @@ pub async fn copy_memory(live: State<'_, Live>, folder: String, stamp: String, n
         .map_err(|e| format!("copy interrupted: {e}"))?
 }
 
-/// USB sticks plugged in now, as `E:\`.
+/// USB sticks plugged in now, as `E:\`; elsewhere the disks the desktop shows, as `/run/media/<user>/<disk>`.
 #[tauri::command]
 pub fn list_usb() -> Vec<String> {
-    ('A'..='Z').filter(|d| drive_is_removable(*d)).map(|d| format!("{d}:\\")).collect()
+    #[cfg(windows)]
+    return ('A'..='Z').filter(|d| crate::live::drive_is_removable(*d)).map(|d| format!("{d}:\\")).collect();
+    #[cfg(not(windows))]
+    memcore_place::Mounts::now().plugged_in().iter().map(|p| text(p)).collect()
 }
 
 /// Opens the last copy made since the start; the path never comes from the page.
@@ -390,18 +393,11 @@ mod tests {
         assert_eq!(fs::read_dir(&usb).unwrap().count(), 0);
     }
 
-    #[cfg(windows)]
     #[test]
     fn a_linked_memory_folder_is_named_not_copied_twice() {
         let (_tmp, projects, usb) = sample();
         fs::create_dir_all(projects.join("A--link")).unwrap();
-        let ok = std::process::Command::new("cmd")
-            .args(["/c", "mklink", "/J"])
-            .arg(projects.join("A--link").join("memory"))
-            .arg(projects.join("D--b").join("memory"))
-            .output()
-            .unwrap();
-        assert!(ok.status.success(), "{ok:?}");
+        crate::live::tests::link_folder(&projects.join("A--link").join("memory"), &projects.join("D--b").join("memory"));
         let d = copy_to(&projects, vec![], &text(&usb), "1", "", |_| true).unwrap();
         assert_eq!((d.memories, d.projects), (4, 2));
         let m: serde_json::Value = serde_json::from_slice(&fs::read(Path::new(&d.folder).join("contents.json")).unwrap()).unwrap();
@@ -409,20 +405,13 @@ mod tests {
         assert_eq!((d.links, &m["links"]), (0, &serde_json::json!([])));
     }
 
-    #[cfg(windows)]
     #[test]
     fn a_memory_kept_in_the_project_folder_is_copied_with_the_place_it_links_to() {
         let (tmp, projects, usb) = sample();
         let kept = tmp.path().join("work").join("app").join("Memory");
         write(kept.join("four.md"), "four");
         fs::create_dir_all(projects.join("W--app")).unwrap();
-        let ok = std::process::Command::new("cmd")
-            .args(["/c", "mklink", "/J"])
-            .arg(projects.join("W--app").join("memory"))
-            .arg(&kept)
-            .output()
-            .unwrap();
-        assert!(ok.status.success(), "{ok:?}");
+        crate::live::tests::link_folder(&projects.join("W--app").join("memory"), &kept);
         let d = copy_to(&projects, vec![], &text(&usb), "1", "", |_| true).unwrap();
         assert_eq!((d.memories, d.projects, d.links), (5, 3, 1));
         let out = PathBuf::from(&d.folder);
@@ -435,6 +424,7 @@ mod tests {
 
     #[test]
     fn instruction_paths_keep_their_place() {
-        assert_eq!(instruction_path(Path::new(r"D:\Work\app\CLAUDE.md")).unwrap(), Path::new("instructions").join("D").join("Work").join("app").join("CLAUDE.md"));
+        let (from, to) = if cfg!(windows) { (r"D:\Work\app\CLAUDE.md", "instructions/D/Work/app/CLAUDE.md") } else { ("/home/me/app/CLAUDE.md", "instructions/home/me/app/CLAUDE.md") };
+        assert_eq!(instruction_path(Path::new(from)).unwrap(), Path::new(to));
     }
 }

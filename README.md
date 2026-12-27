@@ -1,6 +1,6 @@
 # AI-Interact
 
-**See what your AI assistants do, check it, undo it, and make them work together.** AI-Interact is a local Windows app for people
+**See what your AI assistants do, check it, undo it, and make them work together.** AI-Interact is a local app for Windows and Linux, for people
 who work with one AI or several: Claude Code, Codex, or any other that can run a command on its events. Each running session gets
 a pixel-art face in a corner of your screen. The app tells you whether tests were really run, warns you about risky commands,
 puts files back, prepares the message that hands the work to another AI, and follows a job shared by several of them. It also draws
@@ -24,9 +24,8 @@ AI-Interact is the **final version** of [ai-brain-visualizer](https://github.com
 and [Memory Core](https://github.com/Mr-Aurevo-X/Memory-Core): everything both of them did, in one app,
 finished and pushed further.
 
-> **Windows** is the supported platform. **Linux and macOS**: no build is provided, but
-> [AI-SETUP.md](AI-SETUP.md#linux-and-macos-unofficial-port-it-with-your-assistant) has one prompt each that
-> tells your AI assistant exactly what to adapt and how to build it. See [Linux and macOS](#linux-and-macos).
+> **Windows** is the main platform. **Linux** builds from the same source and was tried on one PC (CachyOS, KDE Plasma, Wayland).
+> **macOS** is not ported: a prompt tells your AI assistant what to adapt. See [Linux and macOS](#linux-and-macos).
 >
 > **Source only.** There is no ready-made `.exe`, installer or release to download. You build it yourself
 > (about 10 minutes the first time), and you are free to change it for your own needs. There is no update
@@ -126,7 +125,7 @@ Your memories and your `CLAUDE.md` files are **never modified**. Your code is ne
 
 ## Requirements
 
-- **Windows 10 or 11, 64-bit.** For Linux and macOS, see [Linux and macOS](#linux-and-macos).
+- **Windows 10 or 11, 64-bit.** The rest of this list is for Windows; for Linux, see [Linux and macOS](#linux-and-macos).
 - **[Claude Code](https://docs.claude.com/en/docs/claude-code/overview)**, for the memory views and the one-button
   setup of the hooks. [Codex](#codex-sessions-optional) and [other AIs](#any-other-ai-optional) can be added next to it.
 - **Microsoft Edge WebView2 Runtime** (already there on Windows 11 and on up-to-date Windows 10).
@@ -645,7 +644,7 @@ Details and hardening: [SECURITY.md](SECURITY.md).
 3. Quit AI-Interact (tray → **Quit**).
 4. If you used the installer: Windows Settings → Apps → AI-Interact → Uninstall.
    Otherwise just delete your clone.
-5. Optional: delete `%LOCALAPPDATA%\AI-Interact\` (settings, event log, reports, backups, relay copy).
+5. Optional: delete `%LOCALAPPDATA%\AI-Interact\` (on Linux, `~/.local/share/ai-interact/`: settings, event log, reports, backups, relay copy).
 
 ---
 
@@ -659,35 +658,54 @@ the assistant must not touch.
 
 ## Linux and macOS
 
-AI-Interact is built and tested on Windows. It is a Tauri v2 app, and Tauri runs on Linux and macOS too:
-most of the code already has non-Windows branches, and what is left is a short, known list. Rather than ship
-an untested build, the repository gives you **one prompt per system** in
-[AI-SETUP.md](AI-SETUP.md#linux-and-macos-unofficial-port-it-with-your-assistant) (prompt 10 for Linux,
-11 for macOS) that tells your AI assistant what to install, what to change and how to build:
+**Linux** builds from this repository. It was tried on one PC so far: CachyOS (Arch family), KDE Plasma, Wayland. There, the
+window, the tray icon, the corner window, the hooks with a real Claude Code session and the trash worked, and the automatic tests
+pass. Other distributions and desktops have not been tried.
 
-| Point | Windows today | Linux | macOS |
+Install [Rust](https://rustup.rs/), then the [Tauri prerequisites for your distribution](https://v2.tauri.app/start/prerequisites/)
+(WebKitGTK 4.1, AppIndicator, build tools). Undo and tidying also need `gio`, which comes with GLib. Then:
+
+```bash
+git clone https://github.com/MrAurevo/AI-Interact.git
+cd AI-Interact
+cargo build --release -p memcore-hook
+cargo build --release -p ai-interact --features tauri/custom-protocol
+./target/release/ai-interact
+```
+
+Keep the two programs in the same folder: the app copies the relay from there when you install the hooks. `cargo tauri build` is set
+up to make a `.deb` and an AppImage, but these packages have not been tried. To uninstall, follow [Uninstall](#uninstall); the data
+folder is the one below.
+
+**macOS** has not been ported: [AI-SETUP.md](AI-SETUP.md#linux-and-macos) (prompt 11) tells your AI assistant what to change and how
+to build it. Nobody has tried it yet.
+
+| Point | Windows | Linux | macOS (to port) |
 |---|---|---|---|
-| Data folder | `%LOCALAPPDATA%\AI-Interact` | `~/.local/share/ai-interact` | `~/Library/Application Support/AI-Interact` |
-| Hook relay in the bundle | `ai-interact-hook.exe` | same without `.exe`: a small config file to add | same as Linux |
-| Package | NSIS installer | `.deb` / AppImage, or the bare binary | `.app` / `.dmg` |
-| Stopping a tool run | ends the whole process tree | process group | process group |
+| Data folder | `%LOCALAPPDATA%\AI-Interact` | `~/.local/share/ai-interact` (or `$XDG_DATA_HOME/ai-interact`) | `~/Library/Application Support/AI-Interact` |
+| Hook relay | `ai-interact-hook.exe` | `ai-interact-hook` | same as Linux |
+| Package | NSIS installer | the bare program; `.deb` / AppImage not tried | `.app` / `.dmg` |
+| Stopping a tool run | ends the whole process tree | ends the process group | process group |
 | Open a finding in VS Code | `code.cmd` | `code` | `code` |
-| Folders the app accepts (code map, memory copy, Coordination view, Project health) | local drives only | absolute paths, network mounts refused: to adapt | absolute paths, network shares refused: to adapt |
-| Trash (undo, tidying a mission) | Recycle Bin | desktop trash: to add | Trash: to add |
+| Folders the app accepts (code map, memory copy, Coordination view, Project health) | local drives only | local disks only, network mounts refused | absolute paths, network shares refused: to adapt |
+| Trash (undo, tidying a mission) | Recycle Bin | desktop trash | Trash: to add |
+| Notifications | through the tray icon | through the desktop's notification service | to add |
 | Running a project diagnosis | your PowerShell script | not available | not available |
-| Transparent corner window | yes | needs a compositor | needs `macOSPrivateApi` |
+| Choosing a folder in "Start a coordination" | folder window | type the path | type the path |
+| Transparent corner window | yes | yes, needs a compositor | needs `macOSPrivateApi` |
 | Tray icon | yes | AppIndicator (GNOME: extension) | menu bar |
-| Global shortcuts | yes | X11; Wayland may block them | may need Accessibility access |
+| Global shortcuts | yes | yes on KDE; other Wayland desktops may block them | may need Accessibility access |
 
-The interface, the hooks install and browser mode need no change. Nobody has tried these ports yet.
-If your port works, an issue or a pull request with what you changed is welcome.
+On Linux, upper and lower case count in folder names: `App` and `app` are two folders.
+
+If you try it on another system, an issue or a pull request with what worked is welcome.
 
 ---
 
 ## Development
 
 On a fresh clone, build the hook relay once before anything else: the app bundles
-`target\release\ai-interact-hook.exe`, and without it `cargo test` fails in the build script of `ai-interact`
+`target\release\ai-interact-hook.exe` (`target/release/ai-interact-hook` on Linux), and without it `cargo test` fails in the build script of `ai-interact`
 before running a single test.
 
 ```powershell

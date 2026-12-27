@@ -240,6 +240,7 @@ fn stale_fixture() -> String {
     serde_json::to_string_pretty(&v).unwrap()
 }
 
+#[cfg(windows)]
 #[test]
 fn command_is_quoted_with_forward_slashes() {
     let c = hook_command(std::path::Path::new(r"C:\Program Files\Memory Core\ai-interact-hook.exe"));
@@ -401,4 +402,38 @@ fn an_install_from_before_precompact_is_stale_and_gains_only_precompact() {
     assert!(pc.to_string().contains(MARKER));
     assert_eq!(after, v, "every other entry untouched");
     assert_eq!(hooks_status(&e.settings, &e.exe).unwrap(), HookState::Installed);
+}
+
+/// The command is run by `sh`: whatever the name of the folder, exactly that program starts and nothing else.
+#[cfg(unix)]
+#[test]
+fn the_command_starts_the_relay_whatever_its_folder_is_called() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    for name in ["plain", "with space", "it's", "a $HOME `id` \"b\"", "back\\slash"] {
+        let dir = tmp.path().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join(MARKER);
+        std::fs::write(&exe, "#!/bin/sh\necho ran\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let out = std::process::Command::new("sh").arg("-c").arg(hook_command(&exe)).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "ran\n", "{name}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_and_private_settings_file_stays_so() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let (real, link) = (tmp.path().join("real.json"), tmp.path().join("settings.json"));
+    std::fs::write(&real, "{\"env\":{\"A\":\"b\"}}").unwrap();
+    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let exe = tmp.path().join(MARKER);
+    std::fs::write(&exe, "").unwrap();
+    install_hooks(&link, &exe, &tmp.path().join("backups")).unwrap();
+    assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    assert_eq!(std::fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o600);
+    assert!(std::fs::read_to_string(&real).unwrap().contains(MARKER));
 }

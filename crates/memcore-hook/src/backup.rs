@@ -21,7 +21,7 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -77,8 +77,10 @@ pub fn session_key(session: &str) -> String {
     hex(&Sha256::digest(session.as_bytes())[..16])
 }
 
+/// Two names that differ by their case alone are one file on Windows, two files elsewhere: never one copy for both.
 pub fn file_key(real: &Path) -> String {
-    hex(&Sha256::digest(norm(real).as_bytes())[..16])
+    let name = if cfg!(windows) { norm(real).into_bytes() } else { real.as_os_str().as_encoded_bytes().to_vec() };
+    hex(&Sha256::digest(name)[..16])
 }
 
 /// What the app gives back to name a session or a file.
@@ -165,6 +167,13 @@ fn env_dir(key: &str) -> Option<PathBuf> {
 }
 
 /// Same rule as the app (`live::Paths::from_env`).
+#[cfg(not(windows))]
+pub fn data_dir() -> Option<PathBuf> {
+    memcore_place::data_dir()
+}
+
+/// Same rule as the app (`live::Paths::from_env`).
+#[cfg(windows)]
 pub fn data_dir() -> Option<PathBuf> {
     env_dir("AIINTERACT_DATA").or_else(|| {
         env_dir("LOCALAPPDATA")
@@ -219,7 +228,7 @@ mod win {
 /// A plain path on a disk of this PC. Decided on the text and the kind of drive: a network path is never touched.
 #[cfg(windows)]
 fn on_local_disk(p: &Path) -> bool {
-    use std::path::Prefix;
+    use std::path::{Component, Prefix};
     let mut parts = p.components();
     matches!(parts.next(), Some(Component::Prefix(x)) if matches!(x.kind(), Prefix::Disk(d) if win::drive_is_local(d)))
         && matches!(parts.next(), Some(Component::RootDir))
@@ -228,7 +237,7 @@ fn on_local_disk(p: &Path) -> bool {
 
 #[cfg(not(windows))]
 fn on_local_disk(p: &Path) -> bool {
-    p.is_absolute()
+    memcore_place::is_local(p)
 }
 
 /// `\\?\D:\x` as people write it; other special forms stay, and are refused.
@@ -305,6 +314,10 @@ fn resolve(given: &Path) -> Result<PathBuf, Why> {
     } else {
         let base = given.ancestors().skip(1).find(|a| fs::symlink_metadata(a).is_ok()).ok_or("place")?;
         let rest = given.strip_prefix(base).map_err(|_| "place")?;
+        // `gone/../x`: where that leads depends on what `gone` will be.
+        if rest.components().any(|c| c == std::path::Component::ParentDir) {
+            return Err("place");
+        }
         fs::canonicalize(base).map_err(|_| "unreadable")?.join(rest)
     };
     let real = plain(real);
@@ -323,9 +336,16 @@ pub fn read_file(path: &Path, max: u64, deadline: Option<Instant>) -> Result<Opt
         use std::os::windows::fs::OpenOptionsExt;
         open.custom_flags(0x0020_0000);   // FILE_FLAG_OPEN_REPARSE_POINT
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open.custom_flags(memcore_place::OPEN_ITSELF);
+    }
     let mut f = match open.open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        #[cfg(unix)]
+        Err(e) if e.raw_os_error() == Some(memcore_place::IS_A_LINK) => return Err("link"),
         Err(_) => return Err("unreadable"),
     };
     let meta = f.metadata().map_err(|_| "unreadable")?;
@@ -418,6 +438,12 @@ pub fn head(path: &Path, before: &Before, ts_ms: i64) -> Map<String, Value> {
             h.insert("kind".into(), "skipped".into());
             h.insert("why".into(), why.as_str().into());
         }
+    }
+    // Who may read, change or run it: given back with the content.
+    #[cfg(unix)]
+    if let (Before::Copied { .. }, Ok(m)) = (before, fs::symlink_metadata(path)) {
+        use std::os::unix::fs::PermissionsExt;
+        h.insert("mode".into(), (m.permissions().mode() & 0o777).into());
     }
     h
 }

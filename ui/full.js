@@ -318,7 +318,7 @@ function applyGraph(g) {
 
 function shortClaudeMd(p) {
   const parts = String(p).split(/[\\/]/).filter(Boolean);
-  return parts.length > 1 ? `${parts[parts.length - 2]}\\${parts[parts.length - 1]}` : String(p);
+  return parts.length > 1 ? `${parts[parts.length - 2]}${String(p).startsWith('/') ? '/' : '\\'}${parts[parts.length - 1]}` : String(p);
 }
 
 /** Overview graph: the panel filters (hidden projects, types) apply to it too. */

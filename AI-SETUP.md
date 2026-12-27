@@ -146,65 +146,29 @@ Rules: never touch ~/.claude/projects or any CLAUDE.md file. Never delete anythi
 
 ---
 
-## Linux and macOS (unofficial: port it with your assistant)
+## Linux and macOS
 
-AI-Interact is built and tested on Windows only. Tauri v2 runs on Linux and macOS, and most of the code
-already has non-Windows branches, so a port is mostly a matter of the points listed in the prompts below.
-Nobody has tested these ports yet: expect a few build or behaviour fixes, and share what works (an issue or a
-pull request) if you like.
+Linux builds from this repository; it was tried on one PC so far (CachyOS, KDE Plasma, Wayland). macOS is not ported: prompt 11 lists
+what to adapt. Nobody has tried that port yet: expect a few build or behaviour fixes, and share what works (an issue or a pull
+request) if you like.
 
-### 10. Port and build on Linux
+### 10. Build on Linux
 
 ```text
-Port AI-Interact (https://github.com/Mr-Aurevo-X/AI-Interact) to this Linux PC and build it. It is a Tauri v2
-app (Rust + vanilla JS) written for Windows; the goal is a working local build for me, not a pull request.
-1. Requirements: check and list what is missing, ask me before installing anything: rustup (stable), the
-   Tauri CLI v2 (cargo install tauri-cli --version "^2" --locked), and the Tauri v2 Linux prerequisites
-   for my distribution (https://v2.tauri.app/start/prerequisites/): webkit2gtk-4.1, libayatana-appindicator3
-   (tray icon), librsvg2, build tools, OpenSSL dev files, libxdo dev files.
+Build AI-Interact (https://github.com/MrAurevo/AI-Interact) on this Linux PC. It is a Tauri v2 app (Rust + vanilla JS).
+1. Requirements: check and list what is missing, ask me before installing anything: rustup (stable) and the Tauri v2 Linux
+   prerequisites for my distribution (https://v2.tauri.app/start/prerequisites/): webkit2gtk-4.1, libayatana-appindicator3
+   (tray icon), librsvg2, build tools, OpenSSL dev files. `gio` (GLib) is used for the trash.
 2. Clone the repository into <~/src/AI-Interact> (ask first if that folder exists).
-3. Make these changes, one small commit each, and show me each diff before committing:
-   a. Data folder, three places that must give exactly the same folder (add a test for it): Paths::from_env
-      in src-tauri/src/live.rs, data_dir in crates/memcore-hook/src/backup.rs and install_salt in
-      crates/memcore-hook/src/command.rs. On non-Windows use $XDG_DATA_HOME/ai-interact, falling back to
-      ~/.local/share/ai-interact. Keep Windows unchanged, and AIINTERACT_DATA first everywhere. In from_env,
-      do the same for the Memory Core import path (~/.local/share/memorycore), or skip the import when that
-      folder does not exist.
-   b. Bundle: src-tauri/tauri.conf.json bundles ../target/release/ai-interact-hook.exe, which does not exist
-      on Linux, so nothing builds. Create src-tauri/tauri.linux.conf.json (Tauri merges it on Linux only):
-      that resource set to null, "../target/release/ai-interact-hook": "ai-interact-hook" added, and
-      bundle.targets set to ["deb", "appimage"]. Leave tauri.conf.json as it is.
-   c. Tool runner (crates/memcore-core/src/toolrun.rs, kill_tree): on Unix, start each tool in its own
-      process group (std::os::unix::process::CommandExt::process_group(0)) and on stop/timeout kill the
-      whole group (kill -TERM then -KILL on the negative pgid, via libc or nix), so child processes die too.
-   d. "Open the finding in VS Code" (open_in_code in src-tauri/src/tools.rs looks for code.cmd on the PATH):
-      also look for a plain `code` executable on non-Windows.
-   e. Local paths. The app only accepts folders with a drive letter: is_local_disk in
-      crates/memcore-core/src/health.rs, and drive_is_local in src-tauri/src/live.rs, which is always false
-      outside Windows. On non-Windows accept absolute paths, links resolved, and refuse network mounts (e.g.
-      /proc/mounts types nfs, cifs, smb3, sshfs). Write one shared rule and use it for: the code map
-      (code.rs), the memory copy (memcopy.rs), "Where was I?" (resume.rs), the hand-over (real_case in
-      handover.rs), the Coordination view (resolve_dir and is_full_path in coord.rs) and Project health
-      (resolve in projects.rs). Keep every refusal: forbidden folders, links that lead out, network places.
-      For "paths that no longer exist", path_re in health.rs also needs a pattern for Linux paths.
-   f. Trash (recycled in src-tauri/src/undo.rs answers "no_bin" on non-Windows): use the desktop trash, for
-      example `gio trash`, never a permanent deletion. "Undo what the AI did" and the tidying of a closed
-      mission in the Coordination view both use it: try it on made-up files only.
-   g. May stay unavailable, with a clear message: the folder window of "Start a coordination" (pick in
-      src-tauri/src/coord_pick.rs; typing the path works), running a diagnosis in Project health (it starts
-      Windows PowerShell; reading an existing report should work), "Go to the session" (app_session_roots in
-      src-tauri/src/control.rs only knows the Windows folders of the Claude app) and desktop notifications.
-4. Build: cargo build --release -p memcore-hook, then cargo tauri build (or cargo build --release -p
-   ai-interact if bundling is off). Run cargo test --workspace and node --test tests/js/*.test.mjs; tests
-   that only fail because they use Windows paths or programs (cmd, PowerShell) may be marked #[cfg(windows)],
-   tell me which ones. If timed tests fail, run cargo test again with RUST_TEST_THREADS set to your core count.
-5. Start target/release/ai-interact and tell me what to check: tray icon (GNOME needs the AppIndicator
-   extension), corner window transparency (needs a compositor), global shortcuts Ctrl+Alt+I / Ctrl+Alt+F
-   (may not work on Wayland: try an X11 session or change the keys in settings.json), browser mode
-   (ai-interact --browser, then http://127.0.0.1:3646).
-Rules: keep the app 100 % local (no new network calls). It may write only to its data folder and, through its
-own "Install hooks" button, to ~/.claude/settings.json after a backup; never edit ~/.claude/settings.json
-yourself and never touch ~/.claude/projects or CLAUDE.md files. Do not push or open anything on GitHub.
+3. Build, in this order: cargo build --release -p memcore-hook, then
+   cargo build --release -p ai-interact --features tauri/custom-protocol
+4. Run cargo test --workspace and node --test tests/js/*.test.mjs, and tell me about any failure. If timed tests fail, run
+   cargo test again with RUST_TEST_THREADS set to my core count.
+5. Start target/release/ai-interact and tell me what to check: tray icon (GNOME needs the AppIndicator extension), corner
+   window transparency (needs a compositor), global shortcuts Ctrl+Alt+I / Ctrl+Alt+F (some Wayland desktops block them),
+   notifications, browser mode (ai-interact --browser, then http://127.0.0.1:3646).
+Rules: do not edit ~/.claude/settings.json yourself, I click "Install hooks" in the app. Never touch ~/.claude/projects or
+CLAUDE.md files. No launch at startup and no menu entry without asking me. Do not push or open anything on GitHub.
 ```
 
 ### 11. Port and build on macOS

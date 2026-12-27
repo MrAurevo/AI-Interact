@@ -19,34 +19,40 @@ fn report(id_ms: i64, findings: Vec<Finding>) -> Report {
     }
 }
 
+/// A project folder of this system, and a file in it.
+const P: &str = if cfg!(windows) { "C:\\p" } else { "/p" };
+fn in_p(file: &str) -> String {
+    if cfg!(windows) { format!("{P}\\{}", file.replace('/', "\\")) } else { format!("{P}/{file}") }
+}
+
 #[test]
 fn gitleaks_findings_drop_secret_values() {
     let json = r#"[{"RuleID":"aws-access-token","Description":"AWS key","StartLine":3,"EndLine":3,
       "Match":"key = AKIAIOSFODNN7EXAMPLE","Secret":"AKIAIOSFODNN7EXAMPLE","Line":"key = AKIAIOSFODNN7EXAMPLE",
       "File":"src/a.py","Fingerprint":"src/a.py:aws-access-token:3"}]"#;
-    let f = parse_report(Format::Gitleaks, json, Path::new("C:\\p")).unwrap();
+    let f = parse_report(Format::Gitleaks, json, Path::new(P)).unwrap();
     assert_eq!(f.len(), 1);
     assert_eq!((f[0].line, f[0].rule.as_str()), (3, "aws-access-token"));
-    assert_eq!(f[0].file, "C:\\p\\src\\a.py");
+    assert_eq!(f[0].file, in_p("src/a.py"));
     let saved = serde_json::to_string(&report(1, f)).unwrap();
     assert!(!saved.contains("AKIAIOSFODNN7EXAMPLE"), "{saved}");
 }
 
 #[test]
 fn ruff_json_parsed() {
-    let json = r#"[{"code":"F401","message":"`os` imported but unused","filename":"C:\\p\\a.py","location":{"row":7,"column":8}}]"#;
-    let f = parse_report(Format::Ruff, json, Path::new("C:\\p")).unwrap();
-    assert_eq!(f, vec![Finding { file: "C:\\p\\a.py".into(), line: 7, rule: "F401".into(), message: "`os` imported but unused".into() }]);
+    let json = r#"[{"code":"F401","message":"`os` imported but unused","filename":FILE,"location":{"row":7,"column":8}}]"#.replace("FILE", &serde_json::to_string(&in_p("a.py")).unwrap());
+    let f = parse_report(Format::Ruff, &json, Path::new(P)).unwrap();
+    assert_eq!(f, vec![Finding { file: in_p("a.py"), line: 7, rule: "F401".into(), message: "`os` imported but unused".into() }]);
 }
 
 #[test]
 fn cargo_audit_json_parsed() {
     let json = r#"{"vulnerabilities":{"found":true,"count":1,"list":[{"advisory":{"id":"RUSTSEC-2020-0001","title":"Bad thing"},"package":{"name":"foo","version":"1.0.0"}}]},
       "warnings":{"unmaintained":[{"advisory":null,"package":{"name":"bar","version":"0.2.0"}}]}}"#;
-    let f = parse_report(Format::CargoAudit, json, Path::new("C:\\p")).unwrap();
+    let f = parse_report(Format::CargoAudit, json, Path::new(P)).unwrap();
     assert_eq!(f.len(), 2);
     assert_eq!(f[0].rule, "RUSTSEC-2020-0001");
-    assert_eq!(f[0].file, "C:\\p\\Cargo.lock");
+    assert_eq!(f[0].file, in_p("Cargo.lock"));
     assert_eq!(f[0].message, "foo 1.0.0: Bad thing");
     assert_eq!(f[1].rule, "warning");
 }

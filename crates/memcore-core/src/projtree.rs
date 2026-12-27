@@ -103,23 +103,32 @@ fn same_slug(name: &str, part: &str) -> bool {
 /// by matching the folders that exist on disk, one level at a time (a `-` may stand for `\`, `:`, a space, `_`, or
 /// a real dash). Only lists folders. When the rest no longer exists, the deepest folder found plus the rest of the
 /// slug as one name. `None` when the slug does not start with a drive (`X--`).
+///
+/// Outside Windows a slug starts with the `-` of `/` (`-home-me-Code` -> `/home/me/Code`).
 pub fn decode_slug(slug: &str) -> Option<String> {
+    #[cfg(not(windows))]
+    if let Some(rest) = slug.strip_prefix('-') {
+        return Some(decode_from(PathBuf::from("/"), rest));
+    }
     let b = slug.as_bytes();
     if b.len() < 3 || !b[0].is_ascii_alphabetic() || b[1] != b'-' || b[2] != b'-' {
         return None;
     }
     let drive = PathBuf::from(format!("{}:\\", (b[0] as char).to_ascii_uppercase()));
-    let rest = &slug[3..];
+    Some(decode_from(drive, &slug[3..]))
+}
+
+fn decode_from(drive: PathBuf, rest: &str) -> String {
     if rest.is_empty() {
-        return Some(drive.to_string_lossy().into_owned());
+        return drive.to_string_lossy().into_owned();
     }
     let mut budget = DECODE_BUDGET;
     let mut best = (usize::MAX, drive.clone(), rest.to_string());
     if let Some(p) = walk(&drive, rest, 1, &mut budget, &mut best) {
-        return Some(p.to_string_lossy().into_owned());
+        return p.to_string_lossy().into_owned();
     }
     let (_, dir, rest) = best;
-    Some(dir.join(rest).to_string_lossy().into_owned())
+    dir.join(rest).to_string_lossy().into_owned()
 }
 
 fn walk(dir: &Path, rest: &str, depth: usize, budget: &mut usize, best: &mut (usize, PathBuf, String)) -> Option<PathBuf> {
@@ -127,6 +136,11 @@ fn walk(dir: &Path, rest: &str, depth: usize, budget: &mut usize, best: &mut (us
         return None;
     }
     *budget -= 1;
+    // A folder of the network is never listed.
+    #[cfg(not(windows))]
+    if !memcore_place::is_local(dir) {
+        return None;
+    }
     let Ok(rd) = std::fs::read_dir(dir) else { return None };
     let mut names: Vec<String> =
         rd.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.file_name().to_string_lossy().into_owned()).collect();

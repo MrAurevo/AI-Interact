@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/memcore-core", "crates/memcore-hook", "src-tauri"]
+members = ["crates/memcore-place", "crates/memcore-core", "crates/memcore-hook", "src-tauri"]
 
 [workspace.package]
 authors = ["Mr-Aurevo-X"]

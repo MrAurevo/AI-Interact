@@ -55,6 +55,50 @@ fn starts_with_drive(s: &str) -> bool {
     b.len() > 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\'
 }
 
+/// `/home/me/x`: only below the usual top folders, since `/api/users` or `/clear` is not a place on the disk.
+#[cfg(not(windows))]
+fn rooted_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r#"/(?:home|root|run|media|mnt|opt|srv|usr|etc|var|tmp)/[^\s<>"|?*`»\]:\[{}$]+"#).unwrap())
+}
+
+/// The whole of a backticked text is one path, spaces included. A command (`/usr/bin/x --flag /home/me`) is not.
+#[cfg(not(windows))]
+fn is_rooted_path(s: &str) -> bool {
+    let command = [" -", " /", " ~", " &", " ;"].iter().any(|x| s.contains(x));
+    rooted_re().find(s).is_some_and(|m| m.start() == 0) && !command && !s.contains([':', '$', '{', '[', '<', '>', '"', '|', '?', '*'])
+}
+
+/// The same as `bare_paths`, for paths that start with `/`.
+#[cfg(not(windows))]
+fn bare_rooted_paths(text: &str, out: &mut Vec<PathBuf>) {
+    const TRIM: [char; 7] = ['.', ',', ';', ')', '\u{bb}', '"', '\''];
+    for m in rooted_re().find_iter(text) {
+        // The rest of a longer path (`~/x/home/y`), of an address or of a word.
+        if text[..m.start()].chars().next_back().is_some_and(|c| c.is_alphanumeric() || "/.:~_-$}>*".contains(c)) {
+            continue;
+        }
+        let (raw, after) = (m.as_str(), &text[m.end()..]);
+        let mut next = after.chars();
+        // A pattern or a variable goes on there: this is only its beginning. `x.rs:12` is a line of `x.rs`.
+        let cut = match next.next() {
+            Some('*' | '?' | '<' | '[' | '{' | '$') => true,
+            Some(':') => next.next().is_some_and(|c| !c.is_whitespace() && !c.is_ascii_digit()),
+            _ => false,
+        };
+        if cut || is_abbreviated(raw) {
+            continue;
+        }
+        let t = raw.trim_end_matches(TRIM);
+        let last = t.rsplit('/').next().unwrap_or("");
+        let cut_at_space = after.strip_prefix(' ').is_some_and(|r| r.chars().next().is_some_and(|c| !c.is_whitespace()));
+        if t.len() == raw.len() && cut_at_space && !last.contains('.') {
+            continue;
+        }
+        push_unique(out, t);
+    }
+}
+
 fn is_abbreviated(s: &str) -> bool {
     s.contains("...") || s.contains('\u{2026}')
 }
@@ -93,7 +137,7 @@ fn bare_paths(text: &str, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Absolute `X:\...` paths in a body, outside fenced code blocks, trailing punctuation trimmed.
+/// Absolute `X:\...` paths (and `/home/...` ones outside Windows) in a body, outside fenced code blocks, trailing punctuation trimmed.
 /// Inside backticks the whole span is the path (spaces allowed); abbreviated paths are skipped.
 pub fn local_paths_in(body: &str) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
@@ -116,14 +160,28 @@ pub fn local_paths_in(body: &str) -> Vec<PathBuf> {
                     push_unique(&mut out, c.trim_end_matches(['.', ',', ';', ':', ')', '\u{bb}', '"', '\'']));
                     continue;
                 }
+                #[cfg(not(windows))]
+                if is_rooted_path(c) {
+                    push_unique(&mut out, c.trim_end_matches(['.', ',', ';', ')', '\u{bb}', '\'']));
+                    continue;
+                }
             }
             bare_paths(part, &mut out);
+            #[cfg(not(windows))]
+            bare_rooted_paths(part, &mut out);
         }
     }
     out
 }
 
+/// True for an absolute path whose links all stay on the disks of this PC (`memcore_place`). `drive_is_local` is asked for `/`.
+#[cfg(not(windows))]
+pub fn is_local_disk(p: &Path, drive_is_local: impl Fn(char) -> bool) -> bool {
+    p.is_absolute() && drive_is_local('/') && memcore_place::is_local(p)
+}
+
 /// True for a plain `X:\...` path whose drive is local. UNC and verbatim paths are rejected.
+#[cfg(windows)]
 pub fn is_local_disk(p: &Path, drive_is_local: impl Fn(char) -> bool) -> bool {
     let s = p.to_string_lossy();
     let mut it = s.chars();
@@ -443,6 +501,7 @@ mod tests {
         assert!(!v.iter().any(|p| p.to_string_lossy().contains("server")));
     }
 
+    #[cfg(windows)]
     #[test]
     fn local_disk_rules() {
         let ok = |c: char| c != 'Z';
@@ -452,6 +511,41 @@ mod tests {
         assert!(!is_local_disk(Path::new("\\\\?\\UNC\\server\\share"), |_| true));
         assert!(!is_local_disk(Path::new("\\\\?\\C:\\x"), |_| true));
         assert!(!is_local_disk(Path::new("rel\\x"), |_| true));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn linux_paths_extraction() {
+        let one = |s: &str| local_paths_in(s).iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>();
+        for (text, found) in [
+            ("see /home/me/x.md, then", "/home/me/x.md"),
+            ("(/opt/app/bin).", "/opt/app/bin"),
+            ("[it](/home/me/a.md)", "/home/me/a.md"),
+            ("at /home/me/src/x.rs:12:4", "/home/me/src/x.rs"),
+            ("in `/run/media/me/My Disk/Dev Tree` now", "/run/media/me/My Disk/Dev Tree"),
+            ("`cat /etc/fstab`", "/etc/fstab"),
+        ] {
+            assert_eq!(one(text), [found], "{text}");
+        }
+        for text in [
+            "GET /api/users/me", "and/or", "/clear", "https://x.org/home/me/x", "~/x/home/me/y", "$ROOT/home/me/x", "/home/me/*.md", "/home/$USER/x",
+            "/home/me/{a,b}", "/home/me/...", "/run/media/me/My Disk/x y", "```\n/home/me/x.md\n```", "/home/<name>/x",
+        ] {
+            assert!(one(text).is_empty(), "{text}: {:?}", one(text));
+        }
+        assert_eq!(one("`/usr/bin/tool --at /home/me/x.md`"), ["/home/me/x.md"], "a command is not one path");
+    }
+
+    /// The table of mounts is the one of this PC; `memcore_place` has the tests of what it refuses.
+    #[cfg(not(windows))]
+    #[test]
+    fn local_disk_rules_without_letters() {
+        let tmp = std::env::temp_dir();
+        assert!(is_local_disk(&tmp, |d| d == '/') && is_local_disk(&tmp.join("not/there"), |_| true));
+        assert!(!is_local_disk(&tmp, |_| false));
+        for p in ["", "rel/x", "D:\\x", "\\\\server\\share"] {
+            assert!(!is_local_disk(Path::new(p), |_| true), "{p}");
+        }
     }
 
     #[test]

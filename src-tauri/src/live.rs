@@ -95,9 +95,13 @@ impl Paths {
     pub fn from_env() -> Paths {
         let home = env_path("USERPROFILE").or_else(|| env_path("HOME")).unwrap_or_default();
         let claude = home.join(".claude");
+        #[cfg(windows)]
         let data = env_path("AIINTERACT_DATA").unwrap_or_else(|| {
             env_path("LOCALAPPDATA").unwrap_or_else(|| home.join("AppData").join("Local")).join("AI-Interact")
         });
+        // The same call as the relay (`memcore_hook`): they must never disagree.
+        #[cfg(not(windows))]
+        let data = memcore_place::data_dir().unwrap_or_else(|| home.join(".local").join("share").join("ai-interact"));
         let hook_exe = resolve_hook_exe(
             std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).as_deref(),
             None,
@@ -109,9 +113,12 @@ impl Paths {
         let import_from = match std::env::var_os("AIINTERACT_IMPORT_FROM") {
             Some(v) if v.is_empty() => None,
             Some(v) => Some(PathBuf::from(v)),
+            #[cfg(windows)]
             None => Some(
                 env_path("LOCALAPPDATA").unwrap_or_else(|| home.join("AppData").join("Local")).join("MemoryCore"),
             ),
+            #[cfg(not(windows))]
+            None => memcore_place::user_data().map(|d| d.join("memorycore")),
         };
         Paths {
             projects: env_path("AIINTERACT_PROJECTS").unwrap_or_else(|| claude.join("projects")),
@@ -383,6 +390,12 @@ impl Core {
     /// Returns the core and whether a backfill has never completed (auto backfill wanted).
     pub fn open(paths: Paths) -> io::Result<(Core, bool)> {
         std::fs::create_dir_all(&paths.data)?;
+        // Copies of files, reports and the key of the relay: for this user alone, as on Windows.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&paths.data, std::fs::Permissions::from_mode(0o700));
+        }
         let needs_backfill = !paths.data.join(BACKFILL_MARKER).exists();
         let journal = Journal::open(&paths.data)?;
         if let Some(from) = &paths.import_from {
@@ -675,19 +688,10 @@ pub fn drive_is_removable(d: char) -> bool {
     drive_type(d) == DRIVE_REMOVABLE
 }
 
+/// No letters here: everything hangs from `/`, and `memcore_place` tells the disks of this PC from the network.
 #[cfg(not(windows))]
-pub fn drive_is_removable(_d: char) -> bool {
-    false
-}
-
-#[cfg(not(windows))]
-pub fn drive_is_local(_d: char) -> bool {
-    false
-}
-
-#[cfg(not(windows))]
-pub fn drive_is_absent(_d: char) -> bool {
-    false
+pub fn drive_is_local(d: char) -> bool {
+    d == '/'
 }
 
 /// "Missing paths" check: `None` (not checked) for anything that is not a plain path on a
@@ -1654,7 +1658,7 @@ pub fn start_all(live: &Live, needs_backfill: bool) {
 // ---------------------------------------------------------------- tests
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::Write;
     use std::net::TcpStream;
@@ -2818,7 +2822,9 @@ mod tests {
         let (live, rec) = new_live(paths);
         let port = start_receiver(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), live.clone()).unwrap();
 
-        let body = br#"{"hook_event_name":"InstructionsLoaded","session_id":"s9","file_path":"C:\\x\\CLAUDE.md","load_reason":"session_start"}"#;
+        let loaded = if cfg!(windows) { r"C:\x\CLAUDE.md" } else { "/x/CLAUDE.md" };
+        let body = serde_json::json!({"hook_event_name":"InstructionsLoaded","session_id":"s9","file_path":loaded,"load_reason":"session_start"}).to_string();
+        let body = body.as_bytes();
         let r = raw_post(port, "POST /hook", body);
         assert!(r.starts_with("HTTP/1.1 204"), "{r}");
         // Answered first, then journaled, then emitted: wait for the last step.
@@ -3354,15 +3360,57 @@ mod tests {
             calls.set(calls.get() + 1);
             false
         };
-        if cfg!(windows) {
-            assert_eq!(health_path_exists(&missing, all_local), Some(false));
-            assert_eq!(health_path_exists(tmp.path(), all_local), Some(true));
-            assert_eq!(health_path_exists(&missing, none_local), None, "drive said not local");
-            assert_eq!(calls.get(), 1);
-        }
+        assert_eq!(health_path_exists(&missing, all_local), Some(false));
+        assert_eq!(health_path_exists(tmp.path(), all_local), Some(true));
+        assert_eq!(health_path_exists(&missing, none_local), None, "drive said not local");
+        assert_eq!(calls.get(), 1);
         assert_eq!(health_path_exists(Path::new(r"\\server\share\f.md"), all_local), None);
         assert_eq!(health_path_exists(Path::new(r"\\?\UNC\server\share\f.md"), all_local), None);
         assert_eq!(health_path_exists(Path::new(r"Z:\mapped\f.md"), |d| d != 'Z'), None);
+    }
+
+    /// The app, the copies of the relay and its key must use one folder. In a process of its own: the environment is shared.
+    #[test]
+    fn the_app_and_the_relay_use_the_same_data_folder() {
+        const CHILD: &str = "AI_INTERACT_TEST_SHOWS_FOLDERS";
+        if std::env::var_os(CHILD).is_some() {
+            let app = Paths::from_env().data;
+            std::fs::create_dir_all(&app).unwrap();
+            assert_eq!(memcore_hook::backup::data_dir(), Some(app.clone()));
+            // The key is only ever written in the folder of the app: this is how the relay shows which one it uses.
+            assert!(memcore_hook::command::install_salt().is_some());
+            assert_eq!(memcore_hook::command::salt_in(&app), memcore_hook::command::install_salt());
+            println!("folder={}", app.display());
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let at = |name: &str| tmp.path().join(name);
+        let child = |set: &[(&str, PathBuf)]| {
+            let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+            c.args(["--exact", "live::tests::the_app_and_the_relay_use_the_same_data_folder", "--nocapture"]).env(CHILD, "1");
+            for k in ["AIINTERACT_DATA", "LOCALAPPDATA", "USERPROFILE", "HOME", "XDG_DATA_HOME"] {
+                c.env_remove(k);
+            }
+            let out = c.envs(set.iter().map(|(k, v)| (k, v))).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned();
+            assert!(out.status.success(), "{text}{}", String::from_utf8_lossy(&out.stderr));
+            PathBuf::from(text.split("folder=").nth(1).unwrap().lines().next().unwrap())
+        };
+        assert_eq!(child(&[("AIINTERACT_DATA", at("mine")), ("HOME", at("home")), ("LOCALAPPDATA", at("local"))]), at("mine"));
+        if cfg!(windows) {
+            assert_eq!(child(&[("LOCALAPPDATA", at("local"))]), at("local").join("AI-Interact"));
+        } else {
+            assert_eq!(child(&[("HOME", at("home"))]), at("home").join(".local/share/ai-interact"));
+            assert_eq!(child(&[("HOME", at("home")), ("XDG_DATA_HOME", at("xdg"))]), at("xdg").join("ai-interact"));
+        }
+    }
+
+    /// A folder link, for the tests of the refusals: a junction on Windows (no special right needed), a symbolic link elsewhere.
+    pub(crate) fn link_folder(link: &Path, to: &Path) {
+        #[cfg(windows)]
+        assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(link).arg(to).output().unwrap().status.success());
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(to, link).unwrap();
     }
 
     #[cfg(windows)]

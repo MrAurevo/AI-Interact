@@ -30,5 +30,12 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com"
 windows-core = "0.62"
 windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
+[target.'cfg(not(windows))'.dependencies]
+memcore-place = { path = "../crates/memcore-place" }
+
+# Same version as Tauri: the notifications on the desktop (src/notif.rs).
+[target.'cfg(target_os = "linux")'.dependencies]
+gio = "0.22"
+
 [dev-dependencies]
 tempfile = "3.27.0"

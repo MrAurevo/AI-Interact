@@ -201,7 +201,6 @@ fn a_file_held_by_another_program_is_said() {
     b.tidy();
 }
 
-#[cfg(windows)]
 #[test]
 fn a_folder_turned_into_a_link_is_not_followed() {
     let b = bench();
@@ -212,8 +211,7 @@ fn a_folder_turned_into_a_link_is_not_followed() {
     fs::rename(b.work.join("sub"), b.work.join("moved")).unwrap();
     fs::create_dir(b.work.join("other")).unwrap();
     let other = b.file("other/a.txt", "ai");
-    let out = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(b.work.join("sub")).arg(b.work.join("other")).output().unwrap();
-    assert!(out.status.success());
+    crate::live::tests::link_folder(&b.work.join("sub"), &b.work.join("other"));
     assert_eq!(files(&b.store, &b.key)[0].why.as_deref(), Some("link"));
     assert_eq!(b.back(&pick), Err("no_copy"));
     assert_eq!(read(&other), "ai");
@@ -282,12 +280,68 @@ fn the_state_lists_sessions_with_their_folder() {
     assert!((now_ms() - s.sessions[0].last_ms).abs() < 60_000);
 }
 
-/// Uses the real Recycle Bin: `cargo test -p ai-interact -- --ignored real_recycle_bin`.
-#[cfg(windows)]
+/// A file that became a link after the AI wrote it is not followed, and neither is a new one.
+#[cfg(unix)]
+#[test]
+fn a_file_turned_into_a_link_is_not_followed() {
+    let b = bench();
+    let p = b.file("a.txt", "start");
+    b.ai(&p, "ai");
+    let pick = b.pick(&p, true);
+    let other = b.file("other.txt", "ai");
+    fs::remove_file(&p).unwrap();
+    std::os::unix::fs::symlink(&other, &p).unwrap();
+    assert_eq!(b.back(&pick), Err("no_copy"));
+    assert_eq!(backup::read_file(&p, LOOK_MAX, None), Err("link"));
+    assert_eq!(read(&other), "ai");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_comes_back_with_its_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let b = bench();
+    for (name, bits) in [("run.sh", 0o755), ("private.txt", 0o600)] {
+        let p = b.file(name, "start");
+        fs::set_permissions(&p, fs::Permissions::from_mode(bits)).unwrap();
+        b.ai(&p, "ai");
+        b.back(&b.pick(&p, false)).unwrap();
+        assert_eq!((read(&p).as_str(), mode(&p)), ("start", bits), "{name}: changed");
+        b.revert(&p).unwrap();
+        assert_eq!((read(&p).as_str(), mode(&p)), ("ai", bits), "{name}: taken back");
+        // Deleted by the AI: nothing on the disk tells the permissions any more, the copy does.
+        b.hook("PreToolUse", &p);
+        fs::remove_file(&p).unwrap();
+        b.hook("PostToolUse", &p);
+        b.back(&b.pick(&p, true)).unwrap();
+        assert_eq!((read(&p).as_str(), mode(&p)), ("start", bits), "{name}: deleted");
+    }
+    b.tidy();
+}
+
+/// `Notes.txt` and `notes.txt` are two files here: each one gets its own text back.
+#[cfg(target_os = "linux")]
+#[test]
+fn two_names_that_differ_by_their_case_are_two_files() {
+    let b = bench();
+    let (p, q) = (b.file("Notes.txt", "one"), b.file("notes.txt", "two"));
+    b.ai(&p, "ai");
+    b.ai(&q, "ai");
+    b.back(&b.pick(&q, false)).unwrap();
+    b.back(&b.pick(&p, false)).unwrap();
+    assert_eq!((read(&p), read(&q)), ("one".into(), "two".into()));
+}
+
+/// Uses the real Recycle Bin (the trash of the desktop on Linux): `cargo test -p ai-interact -- --ignored real_recycle_bin`.
+/// `AI_INTERACT_TRASH_DIR` tries it on another disk.
 #[test]
 #[ignore]
 fn real_recycle_bin() {
-    let b = bench();
+    let mut b = bench();
+    if let Some(dir) = std::env::var_os("AI_INTERACT_TRASH_DIR") {
+        b.work = PathBuf::from(dir);
+    }
     let p = b.work.join("ai-interact-undo-trial.txt");
     b.ai(&p, "made by a test");
     put_back(&b.store, &b.key, &b.pick(&p, false), &recycle).unwrap();

@@ -41,6 +41,17 @@ pub fn app_session_roots(local: Option<&Path>, roaming: Option<&Path>) -> Vec<Pa
     out.into_iter().map(|p| p.join(APP_SESSIONS)).filter(|p| p.is_dir()).collect()
 }
 
+/// The same, on this PC. The Claude app keeps the same folders in `~/.config/Claude` on Linux.
+pub fn roots_now() -> Vec<PathBuf> {
+    #[cfg(windows)]
+    {
+        let dir = |key: &str| std::env::var_os(key).map(PathBuf::from);
+        app_session_roots(dir("LOCALAPPDATA").as_deref(), dir("APPDATA").as_deref())
+    }
+    #[cfg(not(windows))]
+    app_session_roots(None, memcore_place::user_config().as_deref())
+}
+
 /// `local_` followed by letters, digits and dashes: nothing else may enter the link.
 fn is_app_id(id: &str) -> bool {
     id.strip_prefix("local_")
@@ -111,6 +122,10 @@ mod tests {
         put("5.json", "{ cut");
         let roots = app_session_roots(Some(tmp.path()), Some(&tmp.path().join("nowhere")));
         assert_eq!(roots.len(), 1);
+        // The other layout, directly in the settings folder of the user: the one of Linux.
+        let direct = tmp.path().join("config");
+        std::fs::create_dir_all(direct.join("Claude").join(APP_SESSIONS)).unwrap();
+        assert_eq!(app_session_roots(None, Some(&direct)), [direct.join("Claude").join(APP_SESSIONS)]);
         let f = FacesDto { sessions: vec![face("a", ""), face("evil", ""), face("codex:a", ""), face("terminal", "")] };
         assert_eq!(session_link(&f, &roots, "a").unwrap(), "claude://claude.ai/epitaxy/local_new-2");
         for id in ["evil", "codex:a", "terminal"] {

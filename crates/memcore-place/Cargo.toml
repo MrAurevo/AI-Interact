@@ -1,0 +1,13 @@
+[package]
+name = "memcore-place"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

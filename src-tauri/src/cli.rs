@@ -6,7 +6,9 @@ use crate::code::{normalize_roots, vet_roots};
 use crate::commands::SettingsDto;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(windows)]
+use std::path::PathBuf;
 use std::time::Duration;
 
 const USAGE: &str = "usage:\n  ai-interact roots list\n  ai-interact roots add <path>\n  ai-interact roots remove <path>\n  ai-interact --browser [--port N] [--no-open]";
@@ -231,22 +233,24 @@ mod tests {
         assert_eq!(cmd(data, port, &["roots", "add", b]).0, 0);
         assert_eq!(SettingsDto::load(data).code_roots, vec![a.to_string(), b.to_string()]);
         // A nested folder or a duplicate is refused with its notice: exit 1, list unchanged, no "added".
-        let (code, text) = cmd(data, port, &["roots", "add", &format!("{a}\\sub")]);
+        // The same folder written another way: any case on Windows only.
+        let again = if cfg!(windows) { format!("{}\\", a.to_lowercase()) } else { format!("{a}/") };
+        let (code, text) = cmd(data, port, &["roots", "add", &Path::new(a).join("sub").to_string_lossy()]);
         assert_eq!(code, 1, "{text}");
         assert!(text.contains("inside") && !text.contains("\nadded:") && !text.starts_with("added:") && !text.contains("next start"), "{text}");
-        let (code, text) = cmd(data, port, &["roots", "add", &a.to_lowercase()]);
+        let (code, text) = cmd(data, port, &["roots", "add", &again]);
         assert_eq!(code, 1, "{text}");
         assert!(text.contains("duplicate") && !text.contains("\nadded:") && !text.starts_with("added:"), "{text}");
         assert_eq!(SettingsDto::load(data).code_roots.len(), 2);
         // A drive root and a relative path are refused with exit 1 and nothing saved.
-        let (code, text) = cmd(data, port, &["roots", "add", r"C:\"]);
+        let (code, text) = cmd(data, port, &["roots", "add", if cfg!(windows) { r"C:\" } else { "/" }]);
         assert_eq!((code, text.contains("drive root")), (1, true), "{text}");
         assert_eq!(cmd(data, port, &["roots", "add", "rel/dir"]).0, 1);
         // A missing folder, a file and a network share are refused with the reason: exit 1, nothing saved.
         let file = code_dir.path().join("file.txt");
         std::fs::write(&file, "").unwrap();
         let missing = code_dir.path().join("missing").to_string_lossy().into_owned();
-        for (bad, reason) in [(missing.as_str(), "not found"), (&*file.to_string_lossy(), "not found"), (r"\\server\share\code", "network share")] {
+        for (bad, reason) in [(missing.as_str(), "not found"), (&*file.to_string_lossy(), "not found"), (r"\\server\share\code", if cfg!(windows) { "network share" } else { "not an absolute path" })] {
             let (code, text) = cmd(data, port, &["roots", "add", bad]);
             assert_eq!(code, 1, "{bad}: {text}");
             assert!(text.contains(reason) && !text.contains("added:"), "{bad}: {text}");
@@ -254,7 +258,7 @@ mod tests {
         assert_eq!(SettingsDto::load(data).code_roots.len(), 2, "nothing saved");
         let listed = cmd(data, port, &["roots", "list"]).1;
         assert_eq!(listed.lines().collect::<Vec<_>>(), vec![a, b]);
-        assert_eq!(cmd(data, port, &["roots", "remove", &format!("{}\\", a.to_lowercase())]).0, 0);
+        assert_eq!(cmd(data, port, &["roots", "remove", &again]).0, 0);
         assert_eq!(SettingsDto::load(data).code_roots, vec![b.to_string()]);
         assert_eq!(cmd(data, port, &["roots", "remove", a]).0, 1, "already gone");
     }

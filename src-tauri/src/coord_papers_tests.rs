@@ -193,7 +193,6 @@ fn documents_shared_by_several_missions_all_stay() {
     assert!(c.papers(&k).unwrap().list.iter().all(|p| p.locked && p.why == "shared"));
 }
 
-#[cfg(windows)]
 #[test]
 fn a_folder_or_a_file_that_became_a_link_is_refused() {
     let e = env();
@@ -202,7 +201,7 @@ fn a_folder_or_a_file_that_became_a_link_is_refused() {
     let t = ticks(&c, &k, &["REPRISE.md"]);
     let real = e.tmp.path().join("moved");
     fs::rename(&d, &real).unwrap();
-    assert!(Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&d).arg(&real).output().unwrap().status.success());
+    crate::live::tests::link_folder(&d, &real);
     assert_eq!(c.tidy(&k, &t, &no_bin), Err("refused"));
     assert_eq!(c.write_resume(&k, "REPRISE-MUSE.md", "x"), Err("refused"));
     assert!(real.join("REPRISE.md").exists() && !real.join("REPRISE-MUSE.md").exists());

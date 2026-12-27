@@ -43,6 +43,10 @@ fn main() {
             on_second_launch(app, &argv);
         }));
     }
+    #[cfg(target_os = "linux")]
+    {
+        builder = builder.plugin(notif::on_linux());
+    }
     builder
         .plugin(tauri_plugin_opener::init())
         .plugin(nav::guard())
@@ -127,6 +131,8 @@ fn main() {
             commands::switch_mode,
             commands::brain_online,
             commands::app_version,
+            #[cfg(target_os = "linux")]
+            notif::show_notification,
             commands::search,
             commands::get_tree,
             commands::get_code_scan,

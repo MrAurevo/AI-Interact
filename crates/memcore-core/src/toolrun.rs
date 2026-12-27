@@ -142,7 +142,11 @@ fn drain_err(r: impl Read + Send + 'static, gitleaks: bool, seen: Arc<Mutex<Seen
     Pipe { text, closed }
 }
 
-/// Kills the process and, on Windows, the processes it started (`taskkill /T`, no shell).
+/// How long a stopped tool may take to clean up before it is killed.
+#[cfg(unix)]
+const TERM_GRACE: Duration = Duration::from_millis(500);
+
+/// Ends the process and the ones it started: its group on Unix, `taskkill /T` (no shell) on Windows.
 fn kill_tree(child: &mut Child) {
     #[cfg(windows)]
     {
@@ -157,6 +161,15 @@ fn kill_tree(child: &mut Child) {
             .stderr(Stdio::null())
             .creation_flags(0x0800_0000)
             .status();
+    }
+    #[cfg(unix)]
+    if let Ok(group) = i32::try_from(child.id()) {
+        // SAFETY: plain calls without pointers. The group is the one made for this child in `run_one`, and the child has not been
+        // waited for yet when its number is used, so the number cannot belong to another program.
+        let all = |signal| unsafe { libc::kill(-group, signal) };
+        all(libc::SIGTERM);
+        std::thread::sleep(TERM_GRACE);
+        all(libc::SIGKILL);
     }
     let _ = child.kill();
     let _ = child.wait();
@@ -194,6 +207,11 @@ fn run_one(command: &str, argv: &[String], cwd: &Path, gitleaks: bool, ctx: &mut
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0); // a group of its own, for `kill_tree`
     }
     let mut child = cmd.spawn().map_err(|e| format!("cannot start {command}: {e}"))?;
     let out = drain(child.stdout.take().ok_or("no stdout")?);

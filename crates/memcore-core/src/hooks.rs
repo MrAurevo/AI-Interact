@@ -70,9 +70,18 @@ fn write_atomic(settings: &Path, value: &Value, trailing_newline: bool) -> Resul
     if trailing_newline {
         text.push('\n');
     }
+    // A `settings.json` kept elsewhere through a link stays a link: the file it leads to is the one rewritten.
+    #[cfg(unix)]
+    let settings = &fs::canonicalize(settings).unwrap_or_else(|_| settings.to_path_buf());
     let mut tmp = settings.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
+    fs::write(&tmp, "")?;
+    // It may hold keys: who can read it does not change.
+    #[cfg(unix)]
+    if let Ok(m) = fs::metadata(settings) {
+        fs::set_permissions(&tmp, m.permissions())?;
+    }
     fs::write(&tmp, text)?;
     if let Err(e) = fs::rename(&tmp, settings) {
         let _ = fs::remove_file(&tmp);
@@ -95,8 +104,11 @@ pub enum HookState {
 }
 
 /// The command written in `settings.json`: the relay path, quoted, with forward slashes
-/// (works under cmd and Git Bash).
+/// (works under cmd and Git Bash). Elsewhere it is for `sh`: single quotes, where `$` and the backslash are letters.
 pub fn hook_command(hook_exe: &Path) -> String {
+    if !cfg!(windows) {
+        return format!("'{}'", hook_exe.to_string_lossy().replace('\'', r"'\''"));
+    }
     format!("\"{}\"", hook_exe.to_string_lossy().replace('\\', "/"))
 }
 

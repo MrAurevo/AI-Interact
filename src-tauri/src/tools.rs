@@ -452,17 +452,23 @@ impl ToolsState {
 
 // ---------------------------------------------------------------- paths
 
-/// True when `path` is inside one of `roots` (case-insensitive, no `..`, no leading `-`, no NUL).
+/// How two paths are compared for a permission: the case and the backslash say nothing on Windows only. Elsewhere
+/// `/srv/App` and `/srv/app` are two folders, and a backslash is a letter of a name.
+fn exact(path: &str) -> String {
+    if cfg!(windows) { norm_path(path) } else { path.to_string() }
+}
+
+/// True when `path` is inside one of `roots` (any case on Windows, no `..`, no leading `-`, no NUL).
 pub fn path_allowed(path: &str, roots: &[PathBuf]) -> bool {
     if path.is_empty() || path.starts_with('-') || path.contains('\0') {
         return false;
     }
-    let n = norm_path(path);
+    let n = exact(path);
     if n.split('/').any(|seg| seg == "..") {
         return false;
     }
     roots.iter().any(|r| {
-        let root = norm_path(&r.to_string_lossy());
+        let root = exact(&r.to_string_lossy());
         let root = root.trim_end_matches('/');
         !root.is_empty() && (n == root || n.starts_with(&format!("{root}/")))
     })
@@ -676,7 +682,7 @@ pub fn open_in_code(path: &str, line: u32) -> Result<(), String> {
     let launcher = std::env::var_os("PATH")
         .into_iter()
         .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
-        .map(|d| d.join("code.cmd"))
+        .map(|d| d.join(if cfg!(windows) { "code.cmd" } else { "code" }))
         .find(|c| c.is_file())
         .ok_or("VS Code (code) is not on the PATH")?;
     let mut cmd = std::process::Command::new(launcher);
@@ -746,6 +752,18 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(windows))]
+    fn path_allowed_counts_the_case_and_rejects_outside_and_dash() {
+        let roots = vec![PathBuf::from("/srv/Code/App/")];
+        assert!(path_allowed("/srv/Code/App", &roots) && path_allowed("/srv/Code/App/src/x.rs", &roots));
+        for bad in ["/srv/code/app/src/x.rs", "/srv/Code/App2/x.rs", "/srv/Code/App/../Other/x.rs", "\\srv\\Code\\App\\x.rs", "srv/Code/App/x.rs", "-rf", "", "/etc/x", "/srv/Code/App/a\0b"] {
+            assert!(!path_allowed(bad, &roots), "{bad:?}");
+        }
+        assert!(!path_allowed("/etc/passwd", &[PathBuf::from("/")]), "the root of the disk allows nothing");
+    }
+
+    #[test]
+    #[cfg(windows)]
     fn path_allowed_rejects_outside_and_dash() {
         let roots = vec![PathBuf::from("C:\\Code\\App")];
         assert!(path_allowed("c:/code/app/src/x.rs", &roots));

@@ -1609,11 +1609,20 @@ fn outcomes(line: &Line, input: &Value, event: &str) -> (&'static str, Vec<&'sta
 
 /// The secret that makes the keys impossible to guess. Created once, in the app's data folder.
 pub fn install_salt() -> Option<[u8; SALT_LEN]> {
-    let folder = match std::env::var_os("AIINTERACT_DATA").filter(|v| !v.is_empty()) {
+    salt_in(&salt_folder()?)
+}
+
+#[cfg(windows)]
+fn salt_folder() -> Option<PathBuf> {
+    Some(match std::env::var_os("AIINTERACT_DATA").filter(|v| !v.is_empty()) {
         Some(d) => PathBuf::from(d),
         None => PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("AI-Interact"),
-    };
-    salt_in(&folder)
+    })
+}
+
+#[cfg(not(windows))]
+fn salt_folder() -> Option<PathBuf> {
+    memcore_place::data_dir()
 }
 
 /// `None` when the folder is missing or cannot be written: then no key is sent.

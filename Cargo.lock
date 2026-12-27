@@ -21,8 +21,10 @@ dependencies = [
 name = "ai-interact"
 version = "2.0.0"
 dependencies = [
+ "gio",
  "memcore-core",
  "memcore-hook",
+ "memcore-place",
  "notify",
  "serde",
  "serde_json",
@@ -1994,6 +1996,8 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 name = "memcore-core"
 version = "2.0.0"
 dependencies = [
+ "libc",
+ "memcore-place",
  "regex",
  "serde",
  "serde_json",
@@ -2006,8 +2010,17 @@ name = "memcore-hook"
 version = "2.0.0"
 dependencies = [
  "getrandom 0.4.4",
+ "memcore-place",
  "serde_json",
  "sha2",
+ "tempfile",
+]
+
+[[package]]
+name = "memcore-place"
+version = "2.0.0"
+dependencies = [
+ "libc",
  "tempfile",
 ]
 

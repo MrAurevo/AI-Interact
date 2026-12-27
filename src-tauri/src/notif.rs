@@ -27,6 +27,66 @@ pub fn allow<R: tauri::Runtime>(page: &tauri::Webview<R>, url: &tauri::Url) {
 #[cfg(all(not(windows), not(test)))]
 pub fn allow<R: tauri::Runtime>(_page: &tauri::Webview<R>, _url: &tauri::Url) {}
 
+/// WebKitGTK grants the permission of the page only after a click, and forgets it when the app closes. On Linux the
+/// `Notification` of the page therefore goes to the desktop through the app; the settings still decide whether any is sent.
+#[cfg(all(target_os = "linux", not(test)))]
+pub fn on_linux<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
+    const PAGE: &str = r#"
+        window.Notification = class Notification {
+            static get permission() { return 'granted'; }
+            static requestPermission() { return Promise.resolve('granted'); }
+            constructor(title, o = {}) {
+                window.__TAURI_INTERNALS__.invoke('show_notification', { title: String(title), body: String(o.body ?? ''), tag: String(o.tag ?? '') }).catch(() => {});
+            }
+        };"#;
+    tauri::plugin::Builder::new("ai-interact-notifications").js_init_script(PAGE).build()
+}
+
+/// Shows a notification of the page through the notification service of the desktop.
+#[cfg(all(target_os = "linux", not(test)))]
+#[tauri::command(async)]
+pub fn show_notification(title: String, body: String, tag: String) {
+    use gio::glib::{Variant, VariantTy};
+    use std::{collections::HashMap, sync::Mutex};
+    /// Number of the last notification of each tag: a newer one takes its place, as on Windows.
+    static SHOWN: Mutex<Option<HashMap<String, u32>>> = Mutex::new(None);
+    let mut shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+    let shown = shown.get_or_insert_with(HashMap::new);
+    let before = shown.get(&tag).copied().unwrap_or(0);
+    let hints: HashMap<String, Variant> = HashMap::new();
+    let args = ("AI-Interact", before, "", short(&title), plain(&short(&body)), Vec::<String>::new(), hints, -1i32);
+    let sent = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE).and_then(|bus| {
+        bus.call_sync(
+            Some("org.freedesktop.Notifications"),
+            "/org/freedesktop/Notifications",
+            "org.freedesktop.Notifications",
+            "Notify",
+            Some(&args.into()),
+            VariantTy::new("(u)").ok(),
+            gio::DBusCallFlags::NONE,
+            5_000,
+            gio::Cancellable::NONE,
+        )
+    });
+    match sent.map(|r| r.get::<(u32,)>()) {
+        Ok(Some((n,))) if !tag.is_empty() && (shown.len() < 500 || shown.contains_key(&tag)) => drop(shown.insert(tag, n)),
+        Ok(_) => {}
+        Err(e) => crate::live::log(&format!("notifications: {e}")),
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn short(text: &str) -> String {
+    const MOST: usize = 300;
+    if text.chars().count() <= MOST { text.to_string() } else { text.chars().take(MOST - 1).chain(['…']).collect() }
+}
+
+/// The desktop reads marks such as `<b>` or `<img>` in the text: here everything is only text.
+#[cfg(any(target_os = "linux", test))]
+fn plain(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
 /// The origin to allow: the app page, never another site.
 #[cfg(any(windows, test))]
 fn origin_of(url: &tauri::Url) -> Option<String> {
@@ -149,7 +209,7 @@ fn fixed<const N: usize>(text: &str) -> [u16; N] {
 
 #[cfg(test)]
 mod tests {
-    use super::{fixed, origin_of};
+    use super::{fixed, origin_of, plain, short};
 
     #[test]
     fn long_texts_are_cut_between_characters_and_always_end_with_zero() {
@@ -159,6 +219,14 @@ mod tests {
         assert_eq!(read(&fixed::<8>("12345678")), "123456…");
         assert_eq!(read(&fixed::<8>("12345🦀🦀")), "12345…");
         assert_eq!(read(&fixed::<8>("")), "");
+    }
+
+    #[test]
+    fn a_text_for_the_linux_desktop_is_short_and_holds_no_mark() {
+        assert_eq!(plain("a <img src=\"x\"> & b"), "a &lt;img src=\"x\"&gt; &amp; b");
+        assert_eq!(short("été"), "été");
+        let cut = short(&"é".repeat(400));
+        assert_eq!((cut.chars().count(), cut.ends_with('…')), (300, true));
     }
 
     #[test]

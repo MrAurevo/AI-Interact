@@ -291,7 +291,7 @@ export function createOverview(canvas, opts = {}) {
     ringItems = new Map();
     for (const p of paths) {
       const id = String(p), parts = id.split(/[\\/]/).filter(Boolean);
-      ringItems.set(norm(id), { id, label: parts.length > 1 ? `${parts[parts.length - 2]}\\${parts[parts.length - 1]}` : id });
+      ringItems.set(norm(id), { id, label: parts.length > 1 ? `${parts[parts.length - 2]}${id.startsWith('/') ? '/' : '\\'}${parts[parts.length - 1]}` : id });
     }
   }
   function lightRing(path) {

@@ -676,16 +676,27 @@ pub mod api {
         let fail = |e: std::io::Error| format!("cannot copy the hook relay to {}: {e}", dst.display());
         let new = std::fs::read(src).map_err(fail)?;
         if std::fs::read(dst).is_ok_and(|old| old == new) {
-            return Ok(());
+            return may_run(dst).map_err(fail);
         }
         let mut tmp = dst.as_os_str().to_owned();
         tmp.push(".tmp");
         let tmp = PathBuf::from(tmp);
         std::fs::write(&tmp, &new).map_err(fail)?;
-        std::fs::rename(&tmp, dst).map_err(|e| {
+        may_run(&tmp).and_then(|()| std::fs::rename(&tmp, dst)).map_err(|e| {
             let _ = std::fs::remove_file(&tmp);
             fail(e)
         })
+    }
+
+    /// Outside Windows a file runs only when it is marked as a program.
+    #[cfg(unix)]
+    fn may_run(file: &Path) -> std::io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755))
+    }
+    #[cfg(not(unix))]
+    fn may_run(_: &Path) -> std::io::Result<()> {
+        Ok(())
     }
 
     /// Installs or repairs. Returns the backup path, or `None` when nothing had to be written.
@@ -795,6 +806,7 @@ fn ghost_dto(project: &str, wanted: &str, kind: &str, candidates: Vec<String>) -
 
 /// Absolute path on a local drive (`C:\…` or `\\?\C:\…`), checked lexically: no
 /// filesystem access, so a UNC/device path never triggers a network (SMB) lookup.
+/// Elsewhere, an absolute path that stays on the disks of this PC: the network is never touched either.
 pub fn is_local_disk_path(p: &Path) -> bool {
     #[cfg(windows)]
     {
@@ -808,7 +820,7 @@ pub fn is_local_disk_path(p: &Path) -> bool {
     }
     #[cfg(not(windows))]
     {
-        p.is_absolute()
+        memcore_place::is_local(p)
     }
 }
 
@@ -1268,8 +1280,7 @@ pub fn open_session_folder(app: AppHandle, live: State<'_, Live>, id: String) ->
 #[tauri::command]
 pub async fn open_session(app: AppHandle, live: State<'_, Live>, id: String) -> Result<(), String> {
     let faces = live.faces();
-    let dir = |key: &str| std::env::var_os(key).map(PathBuf::from);
-    let roots = crate::control::app_session_roots(dir("LOCALAPPDATA").as_deref(), dir("APPDATA").as_deref());
+    let roots = crate::control::roots_now();
     let link = crate::control::session_link(&faces, &roots, &id)?;
     app.opener().open_url(link, None::<&str>).map_err(|e| format!("cannot open: {e}"))
 }
@@ -2076,7 +2087,11 @@ mod tests {
         assert_eq!(api::hooks_info(&live).unwrap().state, HookState::Installed);
 
         // Same relay again: succeeds, no .tmp left behind.
+        #[cfg(unix)]
+        std::fs::set_permissions(&stable, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
         api::hooks_install(&live).unwrap();
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&stable).unwrap().permissions()) & 0o777, 0o755, "it can be run, also after a repair");
         assert_eq!(std::fs::read(&stable).unwrap(), b"relay v1");
         assert!(!stable.with_file_name(format!("{}.tmp", crate::live::HOOK_EXE_NAME)).exists());
 
@@ -2144,14 +2159,14 @@ mod tests {
         let missing = code_dir.path().join("missing").to_string_lossy().into_owned();
         let out = api::set_code_roots(
             &live,
-            vec![a.clone(), inner, r"C:\".into(), b.clone(), missing.clone(), r"\\server\share\code".into()],
+            vec![a.clone(), inner, if cfg!(windows) { r"C:\" } else { "/" }.into(), b.clone(), missing.clone(), r"\\server\share\code".into()],
         )
         .unwrap();
         assert_eq!(out.roots, vec![a.clone(), b.clone()]);
         assert_eq!(out.notices.len(), 4, "{:?}", out.notices);
         assert!(out.notices.iter().any(|n| n.contains("inside")) && out.notices.iter().any(|n| n.contains("drive root")));
         assert!(out.notices.iter().any(|n| n.contains("not found") && n.contains(&missing)), "{:?}", out.notices);
-        assert!(out.notices.iter().any(|n| n.contains("network share")), "{:?}", out.notices);
+        assert!(out.notices.iter().any(|n| n.contains(if cfg!(windows) { "network share" } else { "not an absolute path" })), "{:?}", out.notices);
         assert_eq!(SettingsDto::load(&data).code_roots, out.roots);
         assert_eq!(live.lock().settings.code_roots, out.roots);
         let applied: Vec<String> = live.code.roots().iter().map(|p| p.to_string_lossy().into_owned()).collect();
@@ -2247,7 +2262,7 @@ mod tests {
         let px = g.projects.iter().find(|p| p.slug == slug(&x)).unwrap();
         assert_eq!((px.count, px.sessions, px.aliases.clone()), (2, 1, vec![slug(&wt)]));
         assert_eq!(px.label, "X");
-        assert!(px.path.to_lowercase().ends_with(r"root\a\x"), "{}", px.path);
+        assert!(px.path.to_lowercase().replace('\\', "/").ends_with("root/a/x"), "{}", px.path);
         let py = g.projects.iter().find(|p| p.slug == slug(&y)).unwrap();
         assert_eq!((py.count, py.sessions), (0, 1));
         assert!(g.nodes.iter().filter(|n| n.name == "b").all(|n| n.project == slug(&x)), "worktree memories belong to X");

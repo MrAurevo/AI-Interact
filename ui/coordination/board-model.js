@@ -16,7 +16,7 @@ const OF_STATUS = { in_progress: 'doing', blocked: 'blocked', waiting_review: 'r
 export const TONE = { decision: 'own', blocked: 'bad', changes: 'warn', review: 'warn', delivered: 'ok', validated: 'ok', closed: 'ok', unknown: 'warn' };
 
 const norm = (s) => String(s ?? '').trim().toLowerCase();
-export const join = (...parts) => parts.filter(Boolean).map((p, i) => (i ? String(p).replace(/^[\\/]+/, '') : String(p)).replace(/[\\/]+$/, '')).join('\\');
+export const join = (...parts) => parts.filter(Boolean).map((p, i) => (i ? String(p).replace(/^[\\/]+/, '') : String(p)).replace(/[\\/]+$/, '')).join(String(parts.find(Boolean) ?? '').startsWith('/') ? '/' : '\\');
 
 /** Which kind of AI a name is: `Claude 2` is a Claude. */
 export const kindOf = (name) => norm(name).split(/[\s-]+/)[0];

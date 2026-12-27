@@ -131,3 +131,10 @@ test('English: the short messages and the text for an AI without access to the d
   assert.match(text, /^You are Gemini\./); assert.match(text, /===== DOCUMENT: MISSION-GEMINI\.md =====\nDo this\n===== END OF THE DOCUMENT: MISSION-GEMINI\.md =====/);
   assert.doesNotMatch(text, /[àâçèéêëîïôùûœ«»]| : /);
 });
+
+test('a path is joined the way its system writes it', async () => {
+  const { join } = await import('../../ui/coordination/board-model.js');
+  assert.equal(join('/srv/docs/', 'HUB-1', '/TASKS.md'), '/srv/docs/HUB-1/TASKS.md');
+  assert.equal(join('C:\\docs\\', 'HUB-1', 'TASKS.md'), 'C:\\docs\\HUB-1\\TASKS.md');
+  assert.equal(join('', '/srv/docs', 'a'), '/srv/docs/a');
+});

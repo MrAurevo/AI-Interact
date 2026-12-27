@@ -4,7 +4,9 @@
 //! (which alerts were told or looked at, and the states noticed: no text of a document).
 //! The pure logic (parsers, judge) is in `memcore_core::coord`. This module owns the disk, the clock and the thread.
 
-use crate::live::{drive_is_local, log, now_ms, Live};
+use crate::live::{log, now_ms, Live};
+#[cfg(windows)]
+use crate::live::drive_is_local;
 use memcore_core::codetree::is_link;
 use memcore_core::coord::alerts::{self, Alert};
 use memcore_core::coord::changes::{key, Change, ChangedFile, Engine, Near, Place, Round};
@@ -299,7 +301,25 @@ enum DirErr {
     Refused,
 }
 
+/// An absolute folder on a disk of this PC, links resolved, none of them leading to the network.
+#[cfg(not(windows))]
+fn resolve_dir(raw: &str) -> Result<PathBuf, DirErr> {
+    use memcore_place::Refusal;
+    let real = memcore_place::resolve(Path::new(raw.trim())).map_err(|e| match e {
+        Refusal::Refused => DirErr::Refused,
+        Refusal::Missing | Refusal::Unreadable => DirErr::Missing,
+    })?;
+    if real.is_dir() { Ok(real) } else { Err(DirErr::Missing) }
+}
+
+/// A Windows path protects nothing here: it is not a full path of this PC.
+#[cfg(not(windows))]
+fn is_full_path(p: &str) -> bool {
+    Path::new(p.trim()).is_absolute()
+}
+
 /// An absolute folder on a local drive, links resolved, not a network path.
+#[cfg(windows)]
 fn resolve_dir(raw: &str) -> Result<PathBuf, DirErr> {
     let t = raw.trim();
     let b = t.as_bytes();
@@ -320,6 +340,7 @@ fn resolve_dir(raw: &str) -> Result<PathBuf, DirErr> {
     Ok(canon)
 }
 
+#[cfg(windows)]
 fn is_full_path(p: &str) -> bool {
     let b = p.trim().as_bytes();
     b.starts_with(b"\\\\") || b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/')
@@ -331,7 +352,7 @@ fn stays_inside(base: &Path, file: &Path, seen: &mut HashMap<PathBuf, bool>) -> 
     if let Some(ok) = seen.get(dir) {
         return *ok;
     }
-    let ok = fs::canonicalize(dir).ok().and_then(strip_verbatim).is_some_and(|d| comps(&d).starts_with(&comps(base)));
+    let ok = fs::canonicalize(dir).ok().and_then(strip_verbatim).is_some_and(|d| if cfg!(windows) { comps(&d).starts_with(&comps(base)) } else { d.starts_with(base) });
     seen.insert(dir.to_path_buf(), ok);
     ok
 }
@@ -362,6 +383,7 @@ fn named_files(id: &str, before: &HashSet<String>, res: &[Reservation], ann: &Ha
 fn denied_comps(denied: &[String]) -> Vec<Vec<String>> {
     denied
         .iter()
+        .map(|d| d.trim())
         .map(|d| match fs::canonicalize(d).ok().and_then(strip_verbatim) {
             Some(p) => comps(&p),
             None => components(d),
@@ -421,6 +443,11 @@ fn open_safe(path: &Path) -> std::io::Result<File> {
         use std::os::windows::fs::OpenOptionsExt;
         // FILE_SHARE_READ | WRITE | DELETE, and FILE_FLAG_OPEN_REPARSE_POINT (a link is opened, not followed).
         o.share_mode(7).custom_flags(0x0020_0000);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.custom_flags(memcore_place::OPEN_ITSELF);
     }
     o.open(path)
 }
@@ -1710,13 +1737,14 @@ fn backup_names(root: &Path) -> Vec<String> {
 }
 
 #[cfg(test)]
+#[path = "."]
 mod tests {
     use super::*;
-    #[path = "../../coord_folders_tests.rs"]
+    #[path = "coord_folders_tests.rs"]
     mod folders_tests;
-    #[path = "../../coord_alerts_tests.rs"]
+    #[path = "coord_alerts_tests.rs"]
     mod alerts_tests;
-    #[path = "../../coord_papers_tests.rs"]
+    #[path = "coord_papers_tests.rs"]
     mod papers_tests;
     const DAY_MS: i64 = 24 * 3_600_000;
     use crate::live::{Core, Emit, Paths};
@@ -1899,7 +1927,9 @@ mod tests {
         fs::create_dir_all(&child).unwrap();
         for root in [d.clone(), child, e.tmp.path().to_path_buf(), PathBuf::from(d.to_string_lossy().to_uppercase())] {
             let c = coord(&e, serde_json::json!({ "enabled": true, "root": root.to_string_lossy(), "denied": [d.to_string_lossy()] }));
-            assert_eq!(step(&c, 1000).problem, Some("root_refused"), "{root:?}");
+            // Where the case counts, the last one is another name, and nothing is there.
+            let why = if root.exists() { "root_refused" } else { "root_missing" };
+            assert_eq!(step(&c, 1000).problem, Some(why), "{root:?}");
         }
         // A custom list works the same way.
         let other = e.tmp.path().join("Other");
@@ -1908,14 +1938,12 @@ mod tests {
         assert_eq!(step(&c, 1000).problem, None);
     }
 
-    #[cfg(windows)]
     #[test]
     fn a_junction_to_a_denied_folder_is_refused() {
         let e = env();
         let d = denied_dir(&e);
         let j = e.tmp.path().join("innocent");
-        let st = Command::new("cmd").args(["/C", "mklink", "/J"]).arg(&j).arg(&d).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap();
-        assert!(st.success());
+        crate::live::tests::link_folder(&j, &d);
         let c = coord(&e, serde_json::json!({ "enabled": true, "root": j.to_string_lossy(), "denied": [d.to_string_lossy()] }));
         assert_eq!(step(&c, 1000).problem, Some("root_refused"));
         let _ = fs::remove_dir(&j);
@@ -2003,7 +2031,6 @@ mod tests {
         assert!(w.missions.is_empty());
     }
 
-    #[cfg(windows)]
     #[test]
     fn a_document_replaced_by_a_junction_or_link_is_not_followed() {
         let e = env();
@@ -2013,11 +2040,54 @@ mod tests {
         let c = coord(&e, settings(&e));
         c.0.st().open_until = i64::MAX; // the view counts as open whatever the test clock says
         fs::remove_file(e.root.join("CODEX.md")).unwrap();
-        let st = Command::new("cmd").args(["/C", "mklink", "/J"]).arg(e.root.join("CODEX.md")).arg(&secret).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap();
-        assert!(st.success());
+        crate::live::tests::link_folder(&e.root.join("CODEX.md"), &secret);
         let s = step(&c, 1_800_000_000_000);
         assert_eq!(s.body.docs.iter().find(|d| d.name == "CODEX.md").unwrap().state, "invalid");
         let _ = fs::remove_dir(e.root.join("CODEX.md"));
+    }
+
+    /// The same for a link to a file, which only Unix makes without a special right: told before the open, and by the open itself.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_file_is_not_opened() {
+        let e = env();
+        let (secret, doc) = (e.tmp.path().join("secret.txt"), e.root.join("CODEX.md"));
+        fs::write(&secret, "secret").unwrap();
+        std::os::unix::fs::symlink(&secret, &doc).unwrap();
+        assert!(matches!(read_limited(&doc, 1000), Err(DocErr::Invalid)));
+        assert!(open_safe(&doc).is_err() && open_safe(&secret).is_ok());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn only_folders_of_this_pc_are_accepted_and_a_windows_path_protects_nothing() {
+        let e = env();
+        let link = e.tmp.path().join("link");
+        crate::live::tests::link_folder(&link, &e.root);
+        let real = e.root.canonicalize().unwrap();
+        assert_eq!(resolve_dir(&format!(" {} ", link.display())), Ok(real));
+        fs::write(e.tmp.path().join("file"), "").unwrap();
+        for (p, why) in [("file", DirErr::Missing), ("gone", DirErr::Missing)] {
+            assert_eq!(resolve_dir(&e.tmp.path().join(p).to_string_lossy()), Err(why), "{p}");
+        }
+        for p in ["", "relative", r"D:\Work", r"\\server\share"] {
+            assert_eq!(resolve_dir(p), Err(DirErr::Refused), "{p}");
+            let c = coord(&e, serde_json::json!({ "enabled": true, "root": e.root.to_string_lossy(), "denied": [p] }));
+            assert_eq!(step(&c, 1000).problem, Some("denied_missing"), "{p}");
+        }
+    }
+
+    /// Two folders whose names differ by their case alone are two places: a link to the other one leads out.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_folder_of_another_case_leads_out() {
+        let e = env();
+        let base = e.tmp.path().canonicalize().unwrap();
+        fs::create_dir_all(base.join("Proj")).unwrap();
+        fs::create_dir_all(base.join("proj/x")).unwrap();
+        crate::live::tests::link_folder(&base.join("Proj/x"), &base.join("proj/x"));
+        assert!(!stays_inside(&base.join("Proj"), &base.join("Proj/x/a.txt"), &mut HashMap::new()));
+        assert!(stays_inside(&base.join("Proj"), &base.join("Proj/a.txt"), &mut HashMap::new()));
     }
 
     #[test]
@@ -2096,6 +2166,13 @@ mod tests {
         e.live.tools.heard(1_000_000, 0).writes
     }
 
+    /// A program that does nothing for a while.
+    fn waits(secs: u32) -> Command {
+        let mut cmd = Command::new(if cfg!(windows) { "powershell" } else { "sleep" });
+        if cfg!(windows) { cmd.args(["-NoProfile", "-Command", &format!("Start-Sleep -Seconds {secs}")]) } else { cmd.arg(secs.to_string()) };
+        cmd
+    }
+
     #[test]
     fn a_slow_command_is_killed_when_asked_to_stop() {
         let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -2104,8 +2181,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(300));
             f2.store(true, Ordering::SeqCst);
         });
-        let mut cmd = Command::new("powershell");
-        cmd.args(["-NoProfile", "-Command", "Start-Sleep -Seconds 60"]);
+        let cmd = waits(60);
         let t = Instant::now();
         let r = run_limited(cmd, Duration::from_secs(30), &|| flag.load(Ordering::SeqCst));
         assert_eq!(r, Err(RunErr::Stopped));
@@ -2114,8 +2190,7 @@ mod tests {
 
     #[test]
     fn a_command_over_its_time_is_busy() {
-        let mut cmd = Command::new("powershell");
-        cmd.args(["-NoProfile", "-Command", "Start-Sleep -Seconds 60"]);
+        let cmd = waits(60);
         assert_eq!(run_limited(cmd, Duration::from_millis(300), &|| false), Err(RunErr::Busy));
     }
 
@@ -2386,7 +2461,7 @@ mod tests {
         let d = denied_dir(&e);
         fs::write(d.join("private.txt"), "x").unwrap();
         let link = e.root.join("notes");
-        assert!(Command::new("cmd").args(["/C", "mklink", "/J"]).arg(&link).arg(&d).stdout(Stdio::null()).status().unwrap().success());
+        crate::live::tests::link_folder(&link, &d);
         let mut seen = HashMap::new();
         let root = resolve_dir(&e.root.to_string_lossy()).unwrap();
         assert!(!stays_inside(&root, &root.join("notes").join("private.txt"), &mut seen));
@@ -2561,7 +2636,7 @@ mod tests {
         fs::write(d.join("private.txt"), "x").unwrap();
         fs::create_dir_all(d.join("ATL-9").join("backup").join("avant-maj-1")).unwrap();
         for name in ["junc", "deploy"] {
-            assert!(Command::new("cmd").args(["/C", "mklink", "/J"]).arg(e.root.join(name)).arg(&d).stdout(Stdio::null()).status().unwrap().success());
+            crate::live::tests::link_folder(&e.root.join(name), &d);
         }
         assert!(backup_names(&e.root).is_empty());
         fs::write(e.root.join("LOCKS.json"), r#"{"Claude":["junc/private.txt"]}"#).unwrap();
@@ -2611,6 +2686,10 @@ mod tests {
         s["denied"] = serde_json::json!([denied_dir(&e).to_string_lossy(), "Secretplace"]);
         let c = coord(&e, s);
         assert_eq!(check_config(&c.0.st().settings.clone()).err(), Some("denied_missing"));
+        if !cfg!(windows) {
+            assert!(is_full_path("/x") && is_full_path(" /x ") && !is_full_path("D:\\x") && !is_full_path("\\\\srv\\x") && !is_full_path("x") && !is_full_path("~/x"));
+            return;
+        }
         assert!(is_full_path("D:\\x") && is_full_path("d:/x") && is_full_path("\\\\srv\\x") && !is_full_path("D:x") && !is_full_path("x"));
     }
 
@@ -2653,8 +2732,8 @@ mod tests {
     #[test]
     fn a_process_left_behind_does_not_hold_the_reader() {
         // The command ends at once and leaves a child that keeps the output open for 20 s.
-        let mut cmd = Command::new("cmd");
-        cmd.args(["/C", "start", "/B", "powershell", "-NoProfile", "-Command", "Start-Sleep -Seconds 8"]);
+        let mut cmd = Command::new(if cfg!(windows) { "cmd" } else { "sh" });
+        if cfg!(windows) { cmd.args(["/C", "start", "/B", "powershell", "-NoProfile", "-Command", "Start-Sleep -Seconds 8"]) } else { cmd.args(["-c", "sleep 8 &"]) };
         let t = Instant::now();
         let r = run_limited(cmd, Duration::from_secs(10), &|| false);
         assert!(t.elapsed() < Duration::from_secs(5), "{:?} {r:?}", t.elapsed());
@@ -2672,23 +2751,27 @@ mod tests {
         assert!(!w.contains(&"ab".to_string()), "two letters would hide too much");
     }
 
+    /// A full path of this system.
+    const P: &str = if cfg!(windows) { "C:\\p" } else { "/p" };
+
     #[test]
     fn the_journal_keeps_named_and_unnamed_writes_and_joins_relative_paths() {
         let e = env();
+        let file = if cfg!(windows) { "src\\a.rs" } else { "src/a.rs" };
         e.live.tools.open_journal(0);
         let t = &e.live.tools;
-        t.announce(&serde_json::json!({"hook_event_name":"PreToolUse","tool_name":"Edit","session_id":"s","cwd":"C:\\p","tool_input":{"file_path":"src\\a.rs"}}), 1000);
-        t.announce(&serde_json::json!({"hook_event_name":"PostToolUse","tool_name":"Edit","session_id":"s","cwd":"C:\\p","tool_input":{"file_path":"src\\a.rs"}}), 1500);
-        t.announce(&serde_json::json!({"hook_event_name":"PreToolUse","tool_name":"apply_patch","session_id":"codex:z","cwd":"C:\\p"}), 9000);
-        t.announce(&serde_json::json!({"hook_event_name":"PreToolUse","tool_name":"Read","session_id":"s","cwd":"C:\\p"}), 9500);
-        t.announce(&serde_json::json!({"hook_event_name":"SessionEnd","tool_name":"Write","session_id":"s","cwd":"C:\\p"}), 9600);
+        t.announce(&serde_json::json!({"hook_event_name":"PreToolUse","tool_name":"Edit","session_id":"s","cwd":P,"tool_input":{"file_path":file}}), 1000);
+        t.announce(&serde_json::json!({"hook_event_name":"PostToolUse","tool_name":"Edit","session_id":"s","cwd":P,"tool_input":{"file_path":file}}), 1500);
+        t.announce(&serde_json::json!({"hook_event_name":"PreToolUse","tool_name":"apply_patch","session_id":"codex:z","cwd":P}), 9000);
+        t.announce(&serde_json::json!({"hook_event_name":"PreToolUse","tool_name":"Read","session_id":"s","cwd":P}), 9500);
+        t.announce(&serde_json::json!({"hook_event_name":"SessionEnd","tool_name":"Write","session_id":"s","cwd":P}), 9600);
         let a = t.heard(0, 0).writes;
         assert_eq!(a.len(), 2, "{a:?}");
         assert_eq!(a[0].agent, "claude");
-        assert!(a[0].path.as_ref().unwrap().ends_with("src\\a.rs") && a[0].path.as_ref().unwrap().starts_with("C:\\p"));
+        assert!(a[0].path.as_ref().unwrap().ends_with(file) && a[0].path.as_ref().unwrap().starts_with(P));
         assert_eq!((a[1].agent.as_str(), a[1].path.is_none()), ("codex", true));
         for i in 0..700 {
-            t.announce(&serde_json::json!({"hook_event_name":"PreToolUse","tool_name":"Write","session_id":"s","cwd":"C:\\p","file":format!("f{i}")}), 100_000 + i * 10_000);
+            t.announce(&serde_json::json!({"hook_event_name":"PreToolUse","tool_name":"Write","session_id":"s","cwd":P,"file":format!("f{i}")}), 100_000 + i * 10_000);
         }
         assert_eq!(t.heard(0, 0).writes.len(), 500);
     }
@@ -3056,13 +3139,36 @@ mod tests {
         fs::write(&doc, "written by nobody we know").unwrap();
         let (live, f) = (e.live.clone(), doc.clone());
         once_at(&c, "seen", move || {
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(100)); // well past the tolerance for a late clock, however fast the look was
             writes(&live, "s1", &d, &f, now_ms());
             fs::write(&f, "then by the holder").unwrap();
         });
         assert_eq!(look(&c, &mut w), is("TASKS.md", "unexplained", true));
         w.step(0, now_ms());
         assert_eq!(look(&c, &mut w), is("TASKS.md", "unexplained", true), "nobody checked it yet");
+    }
+
+    #[test]
+    fn a_file_dated_just_before_the_last_look_was_still_written_after_it() {
+        // The clock that dates files is a few milliseconds late: a write made right after a look may be dated right before it.
+        let e = env();
+        let (c, mut w, d) = watched(&e, BOTH);
+        let doc = e.root.join("TASKS.md");
+        fs::write(&doc, "one").unwrap();
+        let looked = Arc::new(std::sync::atomic::AtomicI64::new(0));
+        let at = looked.clone();
+        once_at(&c, "seen", move || at.store(now_ms(), Ordering::SeqCst));
+        look(&c, &mut w);
+        fs::write(&doc, "written by nobody we know").unwrap();
+        let date = UNIX_EPOCH + Duration::from_millis(looked.load(Ordering::SeqCst) as u64 - 10);
+        fs::File::options().write(true).open(&doc).unwrap().set_modified(date).unwrap();
+        let (live, f) = (e.live.clone(), doc.clone());
+        once_at(&c, "seen", move || {
+            std::thread::sleep(Duration::from_millis(100)); // well past the tolerance for a late clock, however fast the look was
+            writes(&live, "s1", &d, &f, now_ms());
+        });
+        // The holder only got to work long after that write: it does not explain it.
+        assert_eq!(look(&c, &mut w), is("TASKS.md", "unexplained", true));
     }
 
     // ---- one generation after another
@@ -3307,15 +3413,15 @@ mod tests {
     #[test]
     fn a_path_too_long_is_never_cut_into_another_one() {
         let e = env();
-        let t = &e.live.tools;
+        let (t, file) = (&e.live.tools, Path::new(P).join("a.txt"));
         t.open_journal(0);
-        let long = |n: usize| format!("C:\\p\\{}", "é".repeat(n));
-        t.announce(&serde_json::json!({"hook_event_name":"PreToolUse","tool_name":"Write","session_id":"s","cwd":"C:\\p","file":long(500_000)}), 1_000);
-        t.announce(&serde_json::json!({"hook_event_name":"PreToolUse","tool_name":"Write","session_id":"s","cwd":long(500_000),"file":"C:\\p\\a.txt"}), 20_000);
+        let long = |n: usize| Path::new(P).join("é".repeat(n)).to_string_lossy().into_owned();
+        t.announce(&serde_json::json!({"hook_event_name":"PreToolUse","tool_name":"Write","session_id":"s","cwd":P,"file":long(500_000)}), 1_000);
+        t.announce(&serde_json::json!({"hook_event_name":"PreToolUse","tool_name":"Write","session_id":"s","cwd":long(500_000),"file":file}), 20_000);
         t.announce(&serde_json::json!({"hook_event_name":"PreToolUse","tool_name":"Write","session_id":"s","cwd":long(900),"file":"b.txt"}), 40_000);
         let a = t.heard(0, 0).writes;
-        assert_eq!((a[0].path.is_none(), a[0].folder.as_str()), (true, "C:\\p"), "a write whose file is not known");
-        assert_eq!((a[1].path.as_deref(), a[1].folder.as_str()), (Some(Path::new("C:\\p\\a.txt")), ""));
+        assert_eq!((a[0].path.is_none(), a[0].folder.as_str()), (true, P), "a write whose file is not known");
+        assert_eq!((a[1].path.as_deref(), a[1].folder.as_str()), (Some(file.as_path()), ""));
         assert_eq!(a[2].folder, long(900), "a long but usable folder is kept whole");
         assert!(a.iter().map(|x| x.folder.len() + x.path.as_ref().map_or(0, |p| p.as_os_str().len())).sum::<usize>() < 10_000);
     }
@@ -3324,7 +3430,7 @@ mod tests {
     fn the_journal_of_commands_keeps_no_text_is_emptied_when_read_and_is_idle_when_off() {
         let e = env();
         let t = &e.live.tools;
-        let run = |at: i64| t.announce(&serde_json::json!({"hook_event_name":"PreToolUse","tool_name":"Bash","session_id":"codex:z","cwd":"C:\\p","tool_input":{"command":"echo secret"}}), at);
+        let run = |at: i64| t.announce(&serde_json::json!({"hook_event_name":"PreToolUse","tool_name":"Bash","session_id":"codex:z","cwd":P,"tool_input":{"command":"echo secret"}}), at);
         run(1000);
         assert!(t.heard(0, 0).commands.is_empty(), "off");
         t.open_journal(0);
@@ -3332,7 +3438,7 @@ mod tests {
         let h = t.heard(0, 0);
         assert!(h.writes.is_empty(), "a command is not an announced write");
         let got = h.commands;
-        assert_eq!((got.len(), got[0].at_ms, got[0].agent.as_str(), got[0].folder.as_str()), (1, 2000, "codex", "C:\\p"));
+        assert_eq!((got.len(), got[0].at_ms, got[0].agent.as_str(), got[0].folder.as_str()), (1, 2000, "codex", P));
         assert!(!format!("{got:?}").contains("secret"));
         assert!(t.heard(0, 0).commands.is_empty(), "read once");
         (0..700).for_each(|i| run(3000 + i));
@@ -3353,7 +3459,7 @@ mod tests {
         let e = env();
         let t = &e.live.tools;
         t.open_journal(0);
-        let say = |event: &str, file: &str, at: i64| t.announce(&serde_json::json!({"hook_event_name":event,"tool_name":"Edit","session_id":"s","cwd":"C:\\p","tool_input":{"file_path":file}}), at);
+        let say = |event: &str, file: &str, at: i64| t.announce(&serde_json::json!({"hook_event_name":event,"tool_name":"Edit","session_id":"s","cwd":P,"tool_input":{"file_path":file}}), at);
         let got = || t.heard(0, 0).writes.iter().map(|x| (x.at_ms, x.done_ms)).collect::<Vec<_>>();
         say("PreToolUse", "a", 1_000);
         say("PreToolUse", "a", 1_001); // relayed twice
@@ -3372,7 +3478,7 @@ mod tests {
         let e = env();
         let t = &e.live.tools;
         t.open_journal(0);
-        let say = |i: i64| t.announce(&serde_json::json!({"hook_event_name":"PreToolUse","tool_name":"Edit","session_id":"s","cwd":"C:\\p","tool_input":{"file_path":format!("f{i}")}}), 1_000 + i);
+        let say = |i: i64| t.announce(&serde_json::json!({"hook_event_name":"PreToolUse","tool_name":"Edit","session_id":"s","cwd":P,"tool_input":{"file_path":format!("f{i}")}}), 1_000 + i);
         (0..500).for_each(say);
         assert_eq!(t.heard(0, 0).lost, 0);
         (500..900).for_each(say);
@@ -3382,7 +3488,7 @@ mod tests {
         assert_eq!(t.heard(0, 0).lost, 100);
         assert_eq!(t.heard(0, 0).lost, 0, "told once");
         // A day later the old ones leave by themselves, and were read.
-        t.announce(&serde_json::json!({"hook_event_name":"PreToolUse","tool_name":"Edit","session_id":"s","cwd":"C:\\p","tool_input":{"file_path":"z"}}), DAY + 10_000);
+        t.announce(&serde_json::json!({"hook_event_name":"PreToolUse","tool_name":"Edit","session_id":"s","cwd":P,"tool_input":{"file_path":"z"}}), DAY + 10_000);
         let h = t.heard(0, 0);
         assert_eq!((h.lost, h.writes.len()), (0, 1));
     }
@@ -3393,7 +3499,7 @@ mod tests {
         let e = env();
         let t = &e.live.tools;
         t.open_journal(0);
-        let say = |event: &str, tool: &str, file: &str, at: i64| t.announce(&serde_json::json!({"hook_event_name":event,"tool_name":tool,"session_id":"s","cwd":"C:\\p","tool_input":{"file_path":file}}), at);
+        let say = |event: &str, tool: &str, file: &str, at: i64| t.announce(&serde_json::json!({"hook_event_name":event,"tool_name":tool,"session_id":"s","cwd":P,"tool_input":{"file_path":file}}), at);
         // A day without any other write: read before, then nothing left, and nothing to tell.
         say("PreToolUse", "Edit", "a", 1_000);
         assert_eq!(t.heard(0, 1_000 + DAY).writes.len(), 1, "a day exactly");

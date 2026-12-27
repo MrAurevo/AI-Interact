@@ -2,6 +2,15 @@ use memcore_core::toolrun::run_tool;
 use memcore_core::tools::{Format, Scope, ToolDef};
 use std::path::Path;
 
+/// The same small program for each system: `sh` where there is no PowerShell.
+fn script(windows: &str, unix: &str, timeout: u64) -> ToolDef {
+    let mut def = ps(windows, timeout);
+    if !cfg!(windows) {
+        (def.command, def.args) = ("sh".into(), vec!["-c".into(), unix.into()]);
+    }
+    def
+}
+
 fn ps(script: &str, timeout: u64) -> ToolDef {
     ToolDef {
         id: "t".into(),
@@ -24,14 +33,14 @@ fn missing_command_gives_error_report() {
 
 #[test]
 fn timeout_kills_and_flags() {
-    let r = run_tool(&ps("Start-Sleep 20", 1), Scope::Project, Path::new("."), &[], 1);
+    let r = run_tool(&script("Start-Sleep 20", "sleep 20", 1), Scope::Project, Path::new("."), &[], 1);
     assert!(r.timed_out);
     assert!(r.duration_ms < 10_000, "{}", r.duration_ms);
 }
 
 #[test]
 fn raw_format_captures_output() {
-    let r = run_tool(&ps("Write-Output hello-raw", 30), Scope::Project, Path::new("."), &[], 1);
+    let r = run_tool(&script("Write-Output hello-raw", "echo hello-raw", 30), Scope::Project, Path::new("."), &[], 1);
     assert!(r.error.is_none(), "{:?}", r.error);
     assert!(r.raw.contains("hello-raw"), "{}", r.raw);
     assert_eq!(r.exit_code, Some(0));
@@ -39,13 +48,12 @@ fn raw_format_captures_output() {
 
 #[test]
 fn bad_json_from_a_parsed_tool_is_an_error() {
-    let mut def = ps("Write-Output 'not json'", 30);
+    let mut def = script("Write-Output 'not json'", "echo not json", 30);
     def.format = Format::Ruff;
     let r = run_tool(&def, Scope::Project, Path::new("."), &[], 1);
     assert!(r.error.unwrap().contains("unreadable report"));
 }
 
-#[cfg(windows)]
 #[test]
 fn stop_ends_a_long_process_quickly() {
     use memcore_core::toolrun::run_tool_with;
@@ -54,11 +62,7 @@ fn stop_ends_a_long_process_quickly() {
     let def = ToolDef {
         id: "p".into(),
         name: "p".into(),
-        command: "powershell.exe".into(),
-        args: vec!["-NoProfile".into(), "-NonInteractive".into(), "-Command".into(), "Start-Sleep -Seconds 30".into()],
-        format: Format::Raw,
-        timeout_secs: 120,
-        ..ToolDef::default()
+        ..script("Start-Sleep -Seconds 30", "sleep 30", 120)
     };
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
@@ -74,11 +78,23 @@ fn stop_ends_a_long_process_quickly() {
     assert!(t0.elapsed() < std::time::Duration::from_secs(8), "{:?}", t0.elapsed());
 }
 
-#[cfg(windows)]
+/// What a tool started is ended with it, even something that ignores the polite request.
+#[cfg(unix)]
+#[test]
+fn the_programs_started_by_a_tool_end_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let late = dir.path().join("late.txt");
+    let run = format!("(trap '' TERM; sleep 3; echo x > '{}') & echo begun; wait", late.display());
+    let r = run_tool(&script("", &run, 1), Scope::Project, dir.path(), &[], 1);
+    assert!(r.timed_out && r.duration_ms < 3_000, "{r:?}");
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert!(!late.exists(), "the child went on after its tool");
+}
+
 #[test]
 fn a_program_left_behind_does_not_hold_the_run() {
     // `ping` keeps the output of PowerShell open long after PowerShell is over.
-    let r = run_tool(&ps("Write-Output kept; Start-Process -NoNewWindow ping -ArgumentList '-n','40','127.0.0.1'", 120), Scope::Project, Path::new("."), &[], 1);
+    let r = run_tool(&script("Write-Output kept; Start-Process -NoNewWindow ping -ArgumentList '-n','40','127.0.0.1'", "echo kept; sleep 40 &", 120), Scope::Project, Path::new("."), &[], 1);
     assert!(r.duration_ms < 25_000, "{}", r.duration_ms);
     assert!(r.raw.contains("kept"), "what was written is not lost: {}", r.raw);
     assert_eq!((r.exit_code, r.timed_out, r.error), (Some(0), false, None));
@@ -98,7 +114,7 @@ fn accents_of_an_error_survive() {
 fn stop_set_before_the_run_starts_nothing() {
     use memcore_core::toolrun::run_tool_with;
     let stop = std::sync::atomic::AtomicBool::new(true);
-    let r = run_tool_with(&ps("Write-Output x", 30), Scope::Project, Path::new("."), &[], 1, &|_| {}, &stop);
+    let r = run_tool_with(&script("Write-Output x", "echo x", 30), Scope::Project, Path::new("."), &[], 1, &|_| {}, &stop);
     assert!(r.stopped && r.raw.trim().is_empty() && r.exit_code.is_none());
 }
 
@@ -116,12 +132,8 @@ fn progress_reports_each_process_of_a_multi_file_run() {
     let def = ToolDef {
         id: "e".into(),
         name: "e".into(),
-        command: "powershell".into(),
-        args: vec!["-NoProfile".into(), "-Command".into(), "Write-Output {target}".into()],
-        format: Format::Raw,
         scopes: vec![Scope::Files],
-        timeout_secs: 60,
-        ..ToolDef::default()
+        ..script("Write-Output {target}", "echo {target}", 60)
     };
     let seen: RefCell<Vec<Progress>> = RefCell::new(Vec::new());
     let stop = std::sync::atomic::AtomicBool::new(false);
@@ -138,11 +150,13 @@ fn gitleaks_error_output_is_counted_never_kept() {
     use memcore_core::toolrun::{run_tool_with, Progress};
     use std::cell::RefCell;
     // A fake gitleaks: trace lines on stderr (one with a secret-looking value), an empty report on stdout.
-    let script = "[Console]::Error.WriteLine('1:00AM TRC scanning path path=\"a\\\\x.js\"'); \
+    let windows = "[Console]::Error.WriteLine('1:00AM TRC scanning path path=\"a\\\\x.js\"'); \
                   [Console]::Error.WriteLine('1:00AM TRC scanning path path=\"b.py\"'); \
                   [Console]::Error.WriteLine('1:00AM DBG secret AKIAFAKEFAKEFAKE'); \
                   Start-Sleep -Milliseconds 400; Write-Output '[]'";
-    let mut def = ps(script, 60);
+    let unix = "echo '1:00AM TRC scanning path path=\"a.js\"' >&2; echo '1:00AM TRC scanning path path=\"b.py\"' >&2; \
+                echo '1:00AM DBG secret AKIAFAKEFAKEFAKE' >&2; sleep 0.4; echo '[]'";
+    let mut def = script(windows, unix, 60);
     def.format = Format::Gitleaks;
     let seen: RefCell<Vec<Progress>> = RefCell::new(Vec::new());
     let stop = std::sync::atomic::AtomicBool::new(false);

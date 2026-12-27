@@ -210,13 +210,17 @@ fn network_device_and_reserved_places_are_refused() {
     assert_eq!(b.why(S, &p), "place");
 }
 
+#[cfg(unix)]
+fn junction(link: &Path, to: &Path) {
+    std::os::unix::fs::symlink(to, link).unwrap();
+}
+
 #[cfg(windows)]
 fn junction(link: &Path, to: &Path) {
     let out = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(link).arg(to).output().unwrap();
     assert!(out.status.success(), "{out:?}");
 }
 
-#[cfg(windows)]
 #[test]
 fn the_folders_of_a_path_are_resolved_and_judged_again() {
     let b = bench();
@@ -233,13 +237,16 @@ fn the_folders_of_a_path_are_resolved_and_judged_again() {
     assert!(!holds(&b.all_bytes(), "TOP-SECRET-VALUE"));
 }
 
-#[cfg(windows)]
 #[test]
 fn a_file_that_is_a_link_is_refused() {
     let b = bench();
     let real = b.file("real.txt", "elsewhere");
     let link = b.work.join("link.txt");
-    if std::os::windows::fs::symlink_file(&real, &link).is_err() {
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(&real, &link);
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_file(&real, &link);
+    if made.is_err() {
         eprintln!("NOT CHECKED: this account may not create symbolic links");
         return;
     }
