@@ -64,7 +64,8 @@ finished and pushed further.
 26. [Linux and macOS](#linux-and-macos)
 27. [Development](#development)
 28. [Support the project](#support-the-project)
-29. [License](#license)
+29. [Disclaimer](#disclaimer)
+30. [License](#license)
 
 ---
 
@@ -171,6 +172,8 @@ You get:
 
 Nothing is code-signed: if you run the installer, Windows SmartScreen may ask you to confirm
 (**More info → Run anyway**). Running `target\release\ai-interact.exe` directly avoids the installer altogether.
+An antivirus may also flag a fresh, unsigned build by mistake (false positive). Never turn it off for that, and
+do not run a ready-made `.exe` found elsewhere: none is official.
 
 To update later: quit AI-Interact, `git pull`, run the same two build commands, start it again, then press
 **Repair hooks** if the button shows it (coming from 1.0.0 or 1.1.0, it does: the relay changed). What changed: [CHANGELOG.md](CHANGELOG.md).
@@ -741,6 +744,13 @@ AI-Interact is free and will stay free. If it is useful to you:
 - a ⭐ on the repository helps others find it.
 
 ---
+
+## Disclaimer
+
+> [!IMPORTANT]
+> **Provided as is, without warranty of any kind.** You use it at your own risk. To the extent permitted by law, the author is not liable for any damage or loss of data.
+>
+> **The only official source is [this repository](https://github.com/MrAurevo/AI-Interact).** The author is not responsible for copies, modified versions or downloads offered anywhere else.
 
 ## License
 
