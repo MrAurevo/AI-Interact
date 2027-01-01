@@ -23,7 +23,7 @@ pub const DEFAULT_PORT: u16 = 3646;
 
 /// Commands of the desktop app that browser mode never serves (the Claude app link, the coordination view, the projects page, the memory copy, the undo page and "Where was I?" are application-only).
 #[cfg(test)]
-pub const APP_ONLY: &[&str] = &["open_session", "get_coordination", "set_coordination", "mark_coordination_alerts", "read_coordination_doc", "show_coordination_doc", "look_for_coordination", "create_coordination", "forget_coordination", "choose_coordination_files", "choose_coordination_dir", "write_coordination_resume", "list_coordination_papers", "tidy_coordination_papers", "choose_project_folder", "get_projects", "set_projects", "run_projects", "stop_projects", "copy_memory", "list_usb", "open_memory_copy",
+pub const APP_ONLY: &[&str] = &["open_session", "get_coordination", "set_coordination", "mark_coordination_alerts", "read_coordination_doc", "show_coordination_doc", "look_for_coordination", "look_for_agents", "create_coordination", "forget_coordination", "choose_coordination_files", "choose_coordination_dir", "write_coordination_resume", "list_coordination_papers", "tidy_coordination_papers", "choose_project_folder", "get_projects", "set_projects", "run_projects", "stop_projects", "copy_memory", "list_usb", "open_memory_copy",
     "get_undo", "set_undo", "clear_undo", "undo_files", "undo_put_back", "undo_revert",
     "get_resume", "resume_done", "clear_resume", "set_resume_memory", "open_resume_folder", "open_resume_session"];
 

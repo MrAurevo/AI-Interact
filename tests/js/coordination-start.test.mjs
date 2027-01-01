@@ -92,9 +92,9 @@ test('the message is complete: project, request, team, forced roles, options', (
   const d = filled({ path: 'D:\\Demo\\Projet été', notes: 'Commence par lire', limits: 'Pas de nouvelle dépendance', checks: 'Tests verts' });
   addMember(d, 'Gemini'); d.team[1].role = 'Moteur'; d.lead = d.team[2].id;
   const s = composeStart(d, { ownerName: 'Sam', id: 'atlas-004', project: 'atlas' });
-  assert.match(s, /^Tu es Gemini, pilote de cette mission\.\n/);
-  assert.match(s, /POUR COMMENCER\nTu es Gemini, pilote de cette mission\.\nTu travailles en collaboration avec Claude et Codex\.[^\n]+$/, 'the team comes last');
-  for (const x of ['Atlas\nD:\\Demo\\Projet été\n', '(Sam)\nAdd the export dialog', '- Gemini : pilote', '- Codex : Moteur', '- Claude : rôle à définir', 'Commence par lire', 'Pas de nouvelle dépendance', 'Tests verts'])
+  assert.match(s, /^Tu es Gemini, orchestrateur de cette mission\.\n/);
+  assert.match(s, /POUR COMMENCER\nTu es Gemini, orchestrateur de cette mission\.\nTu travailles en collaboration avec Claude et Codex\.[^\n]+$/, 'the team comes last');
+  for (const x of ['Atlas\nD:\\Demo\\Projet été\n', '(Sam)\nAdd the export dialog', '- Gemini : orchestrateur', '- Codex : Moteur', '- Claude : rôle à définir', 'Commence par lire', 'Pas de nouvelle dépendance', 'Tests verts'])
     assert.ok(s.includes(x), x);
   assert.ok(s.includes('Tu es Codex. Mission attribuée. Lis et applique les consignes de ta partie dans :\n   D:\\Demo\\Projet été\\AI-Coordination\\atlas-004\\MISSION.md'), s);
   assert.ok(s.includes('mission id="atlas-004" project="atlas"'), 'the identifier the app gave, in the line the app reads');
@@ -140,11 +140,11 @@ test('English: the whole message, with nothing left in French but the names of t
   const d = filled({ notes: 'Read first', limits: 'No new dependency', checks: 'Tests green' });
   for (const level of LEVELS) {
     const s = compose({ ...d, level }, { ownerName: 'Sam', root: 'D:\\Demo\\Coord', lang: 'en' });
-    assert.match(s, /^You are Claude, the lead of this mission\.\n/);
-    assert.match(s, /TO BEGIN\nYou are Claude, the lead of this mission\.\nYou work together with Codex\.[^\n]+$/);
-    for (const x of [/^PROJECT$/m, /^REQUEST FROM THE OWNER \(Sam\)$/m, /^- Claude: lead$/m, /^- Codex: role to be set by the lead$/m, /^LEVEL: /m, /No commit/, /Delete nothing without their explicit agreement/, /git check-ignore/, /at the end of D:\\Demo\\Coord\\TASKS\.md/]) assert.match(s, x);
+    assert.match(s, /^You are Claude, the orchestrator of this mission\.\n/);
+    assert.match(s, /TO BEGIN\nYou are Claude, the orchestrator of this mission\.\nYou work together with Codex\.[^\n]+$/);
+    for (const x of [/^PROJECT$/m, /^REQUEST FROM THE OWNER \(Sam\)$/m, /^- Claude: orchestrator$/m, /^- Codex: role to be set by the orchestrator$/m, /^LEVEL: /m, /No commit/, /Delete nothing without their explicit agreement/, /git check-ignore/, /at the end of D:\\Demo\\Coord\\TASKS\.md/]) assert.match(s, x);
     assert.equal(/RETOUR-CODEX\.md: report, written by Codex/.test(s), level !== 'simple');
-    assert.doesNotMatch(s, /[àâçèéêëîïôùûœ«»]| : |\[identifiant\]|\b(?:pilote|propriétaire|lis|aucun|les|une)\b/i);
+    assert.doesNotMatch(s, /[àâçèéêëîïôùûœ«»]| : |\[identifiant\]|\b(?:orchestrateur|propriétaire|lis|aucun|les|une)\b/i);
   }
   assert.match(compose(newDraft()), /PROJECT\n\[to be filled in\]\n\[to be filled in\]/, 'English unless told otherwise');
 });

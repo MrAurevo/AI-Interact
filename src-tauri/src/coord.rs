@@ -33,6 +33,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
+#[path = "coord_crew.rs"]
+pub mod crew;
 #[path = "coord_folders.rs"]
 pub mod folders;
 #[path = "coord_look.rs"]
@@ -1238,8 +1240,8 @@ impl Worker {
             self.read_docs(now, &settings, &checked, &privacy, do_git || force, &projects);
             let sh = self.sh.clone();
             let mut folders = std::mem::take(&mut self.folders);
-            folders.scan(now, &settings, &checked, &privacy, &projects, open, &|| sh.gen.load(Ordering::SeqCst) != gen, &|| self.beat(gen));
             let made = sh.made().list.clone();
+            folders.scan(now, &settings, &checked, &privacy, &projects, &made, open, &|| sh.gen.load(Ordering::SeqCst) != gen, &|| self.beat(gen));
             folders.own(now, &settings, &checked, &privacy, &made, &|| self.beat(gen));
             self.folders = folders;
             self.last_docs = now;
@@ -1779,6 +1781,8 @@ mod tests {
     use super::*;
     #[path = "coord_folders_tests.rs"]
     mod folders_tests;
+    #[path = "coord_crew_tests.rs"]
+    mod crew_tests;
     #[path = "coord_look_tests.rs"]
     mod look_tests;
     #[path = "coord_alerts_tests.rs"]

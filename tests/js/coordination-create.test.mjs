@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { askOf, draftOf, fromKept, kept, promptOf, titleOf, tooLong } from '../../ui/coordination/create.js';
+import { standing } from '../../ui/coordination/crew.js';
 import { addDir, choicesOf, choose, tick, tickDir } from '../../ui/coordination/existing.js';
 import { addMember, composeStart, newDraft, problems } from '../../ui/coordination/start.js';
 import { STRINGS } from '../../ui/i18n.js';
@@ -18,7 +19,7 @@ test('what is sent: the project, the team, and no identifier, which the app give
   const d = filled(); addMember(d, 'Codex'); d.team[1].role = ' Engine ';
   const a = askOf(d);
   assert.deepEqual([a.path, a.name, a.private, a.title, a.level, a.files, a.again], ['D:\\Demo\\testproject', 'testproject', false, 'Redo the settings page', 'standard', [], '']);
-  assert.deepEqual(a.members, [{ name: 'Claude', role: '', lead: true }, { name: 'Codex 1', role: 'Engine', lead: false }, { name: 'Codex 2', role: '', lead: false }]);
+  assert.deepEqual(a.members, [{ name: 'Claude', role: '', lead: true, agents: [] }, { name: 'Codex 1', role: 'Engine', lead: false, agents: [] }, { name: 'Codex 2', role: '', lead: false, agents: [] }]);
 });
 
 test('the message of the tile is the one of the form, with the identifier', () => {
@@ -78,6 +79,18 @@ test('a tile that came from a mission gives up its identifier when it is no long
   assert.deepEqual([e.edit.taken, askOf(e).again], [true, 'ATL-10']);
   e.reuse = { key: 'fresh', kind: 'fresh' };
   assert.deepEqual([askOf(e).again, askOf(e).replaces], ['', 'k1']);
+});
+
+test('what the folder had when the tile was created stays in its message, and is worked out again when it is changed', () => {
+  const d = filled({ seen: seen({ rules: [], places: [], missions: [], blank: true }) }), made = madeOf(d);
+  assert.equal(promptOf(made, { lang: 'en' }), composeStart(d, { lang: 'en', id: made.id, project: 'testproject' }));
+  assert.match(promptOf(made, { lang: 'en' }), /This folder is empty/);
+  assert.equal(standing(draftOf(made, null)).blank, true);
+  const e = draftOf(madeOf(filled({ seen: seen() })), null);
+  assert.deepEqual([standing(e).kind, standing(e).follow], ['part', true]);
+  // A tile made before this was kept says nothing of it, rather than something wrong.
+  delete made.draft.seen.state;
+  assert.doesNotMatch(promptOf(made, { lang: 'en' }), /AI-Interact found|is empty/);
 });
 
 test('what was kept is read with care: anything missing or odd takes its usual value', () => {

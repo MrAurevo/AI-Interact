@@ -6,6 +6,7 @@ import { frameOf } from './frame-en.js';
 import { groupOf, personOf, projectOf, topicOf, val } from './model.js';
 import { baseName, fileName } from './start.js';
 import { alertsOf } from './alerts-model.js';
+import { foldersOf } from './crew.js';
 
 export const STATES = ['ready', 'decision', 'blocked', 'changes', 'doing', 'accepted', 'review', 'delivered', 'assigned', 'waiting', 'unknown', 'validated', 'closed', 'cancelled'];
 export const FILTERS = ['open', 'decision', 'reports', 'check', 'blocked', 'closed', 'all'];
@@ -64,6 +65,12 @@ function ofMission(m, snap) {
   };
 }
 
+/** Who does a task, as read on the screen and in a document: the AI, with its agents the document names. "Claude (dev, tester)". */
+export const doersOf = (card, l) => l.owners.map((k) => {
+  const its = (l.agents ?? []).filter((a) => a.ai === k).map((a) => a.name), name = card.members.find((m) => m.key === k)?.name ?? k;
+  return its.length ? `${name} (${its.join(', ')})` : name;
+}).join(', ');
+
 /** `text` without these names and paths, however they are typed: `D:\\Work`, `d:/work/`. */
 export function hide(text, secrets) {
   const all = [...new Set(secrets.filter((s) => typeof s === 'string').map((s) => s.trim().replace(/[\\/]+$/, '')).filter((s) => s.length > 1))].sort((a, b) => b.length - a.length);
@@ -74,15 +81,17 @@ export function hide(text, secrets) {
 /** What an identifier given by the app says of a private project: `secret-004`, when it was made private later. */
 const told = (c) => { const base = c.private ? /^(.+)-\d{3,4}$/.exec(c.id ?? '')?.[1] : null; return base && (c.made || base === c.project) && !/^private(-\d+)?$/.test(base) ? base : null; };
 export const idOf = (c) => (told(c) ? `[…]${c.id.slice(told(c).length)}` : c.id);
+/** Where the agents of the form are, when it is not in the project. */
+const placesIn = (d) => [...(Array.isArray(d?.agentDirs) ? d.agentDirs : []), ...foldersOf((Array.isArray(d?.agents) ? d.agents : []).filter((a) => typeof a?.from === 'string'))];
 /** A text of a card of a private project, without its name and its folders. */
-export const shielded = (c, text, label) => (c.private ? hide(text, [...(c.own ? c.files.map((f) => pathIn(c, f.name).replace(/[\\/][^\\/]*$/, '')) : []), ...(c.made?.dirs ?? []), c.folder, c.made?.folder, c.made?.draft?.path, c.made?.draft?.name, c.made?.draft?.seen?.folder, label, told(c)]) : text);
+export const shielded = (c, text, label) => (c.private ? hide(text, [...(c.own ? c.files.map((f) => pathIn(c, f.name).replace(/[\\/][^\\/]*$/, '')) : []), ...(c.made?.dirs ?? []), ...placesIn(c.made?.draft), c.folder, c.made?.folder, c.made?.draft?.path, c.made?.draft?.name, c.made?.draft?.seen?.folder, label, told(c)]) : text);
 
 /** A coordination created here whose documents are not written yet: everything is known from the form. */
 function ofMade(m, snap) {
   const p = (snap?.config?.projects ?? []).find((x) => x.id === m.project) ?? null;
   return {
     key: `c:${m.key}`, docs: null, id: m.id, project: p?.id ?? null, private: p ? !!p.private : !!m.private, projectName: p ? p.label : baseName(m.folder) || null, title: m.title || null, level: m.level || null, state: 'ready', updatedMs: m.createdMs || null,
-    members: (m.members ?? []).map((x) => ({ key: fileName(x.name), name: x.name, role: x.role || null, lead: !!x.lead, reviewer: false, state: 'waiting', from: 'app', done: 0, total: 0, mission: null, report: null, resume: null, replaces: null, reportState: null, reportMs: null, rev: null, note: null })),
+    members: (m.members ?? []).map((x) => ({ key: fileName(x.name), name: x.name, role: x.role || null, lead: !!x.lead, reviewer: false, agents: (x.agents ?? []).map((a) => ({ name: a.name, about: a.about ?? '', state: 'none', done: 0, total: 0 })), state: 'waiting', from: 'app', done: 0, total: 0, mission: null, report: null, resume: null, replaces: null, reportState: null, reportMs: null, rev: null, note: null })),
     lots: [], progress: null, toClose: false, toCheck: 0, files: [], folder: null, mission: null, own: false, made: m,
   };
 }

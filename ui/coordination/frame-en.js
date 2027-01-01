@@ -63,8 +63,8 @@ const FRAME = {
 
 const START = {
   colon: ': ',
-  todo: '[to be filled in]', lead: 'lead', and: 'and', free: 'role to be set by the lead', other: 'Other AI', ai: 'AI', id: '[identifier]',
-  you: (name) => `You are ${name}, the lead of this mission.`,
+  todo: '[to be filled in]', lead: 'orchestrator', and: 'and', free: 'role to be set by the orchestrator', other: 'Other AI', ai: 'AI', id: '[identifier]',
+  you: (name) => `You are ${name}, the orchestrator of this mission.`,
   withWhom: (names) => `You work together with ${names}. Prepare the local coordination, share out the responsibilities and end with a short message for each participant, before any change to the project.`,
   project: 'PROJECT', request: 'REQUEST FROM THE OWNER', team: 'TEAM', level: 'LEVEL', notes: 'SPECIAL INSTRUCTIONS', limits: 'CONSTRAINTS', checks: 'EXPECTED CHECKS',
   levels: {
@@ -76,7 +76,7 @@ const START = {
   mission: 'request, team, rules, table of tasks, reserved files, then one part per AI (its instructions, then its report) and the summary at the end',
   shared: 'request, team, rules, table of tasks, reserved files, instructions for each AI, then the summary at the end',
   rules: 'request, team, limits, decisions kept for the owner, expected checks',
-  tasks: 'table of tasks', locks: 'files reserved for each AI, kept by the lead: { "mode": "manual", "Name of the AI": ["path/file"] }', report: 'final summary',
+  tasks: 'table of tasks', locks: 'files reserved for each AI, kept by the orchestrator: { "mode": "manual", "Name of the AI": ["path/file"] }', report: 'final summary',
   brief: (n) => `full instructions for ${n}`, back: (n) => `report, written by ${n}`,
   extra: 'If useful: ARCHITECTURE.md, DECISIONS.md, RISQUES.md (risks), INTEGRATION.md, TESTS.md, REPRISE.md (takeover)',
   before: 'BEFORE ANY CHANGE',
@@ -90,9 +90,9 @@ const START = {
     `Write this line above the table of tasks${a.central ? `, and also at the end of ${a.central}` : ''}, then keep its state and its date up to date:\n   ${START.mark(a)}\n   ${START.states}`,
     'Split the work into tasks, in a table with these columns: Task, Owner, Result, Files, Depends on, Check, State. Keep what can go on side by side apart from what has to wait. Respect the roles set in TEAM.',
     a.level === 'advanced'
-      ? 'Write the document of each partner. A new conversation must be able to work from that document alone: project and path, lead, goal, work asked, files allowed and forbidden, dependencies, constraints, checks, what counts as a success, path of the report.'
-      : `Write MISSION.md so that a new conversation can work from it alone: project and path, lead, goal, constraints, the rules of DURING THE WORK and of SAFETY, then one part in the name of each AI with the work asked, the files allowed and forbidden, the checks and what counts as a success${a.level === 'standard' ? ', and the path of its report' : ''}.`,
-    a.level === 'simple' ? 'End your answer with one block to copy for each partner:' : 'Check that every document to be read exists (the partners will create the reports), then end your answer with one block to copy for each partner:',
+      ? a.alone ? START.crew.tasks : 'Write the document of each partner. A new conversation must be able to work from that document alone: project and path, orchestrator, goal, work asked, files allowed and forbidden, dependencies, constraints, checks, what counts as a success, path of the report.'
+      : `Write MISSION.md so that a new conversation can work from it alone: project and path, orchestrator, goal, constraints, the rules of DURING THE WORK and of SAFETY, then one part in the name of each ${a.alone ? 'agent that has work' : 'AI'} with the work asked, the files allowed and forbidden, the checks and what counts as a success${a.level === 'standard' && !a.alone ? ', and the path of its report' : ''}.`,
+    a.alone ? START.crew.last : a.level === 'simple' ? 'End your answer with one block to copy for each partner:' : 'Check that every document to be read exists (the partners will create the reports), then end your answer with one block to copy for each partner:',
   ],
   // The owner works with files of their own: they are the whole coordination, in the form they have.
   mine: {
@@ -108,13 +108,20 @@ const START = {
       `This mission is called ${a.id}. Add a section whose title contains ${a.id}, and write in it the request, the team, the reserved files and the rules of DURING THE WORK and of SAFETY. What ${a.many ? 'these files already say' : 'this file already says'} elsewhere is not repeated.${a.whole ? ` In a folder, use the files that already have this part. Each file used for this mission has ${a.id} in a title: this is how AI-Interact tells it.` : ''}`,
       `Write each task of the mission in that section, with the name of its AI and its state, in the form already used (table, boxes to tick, “To do” and “Done” lists). Copy there those of an older list that are still to be done for this request; add nothing to that older list, or the progress would be wrong. If there is no list of tasks yet, for example:\n   | Task | AI | State |\n   |---|---|---|\n   | [task] | ${a.partner} | To do |\n   AI-Interact works out the progress from this list. States it understands: to do, in progress, blocked, in review, done.`,
       ...(a.md ? [`In a .md file, add this line right under the title of the mission; it does not show on the page, and tells AI-Interact where the mission stands. Keep its state and its date up to date.\n   ${START.mark(a)}\n   Accepted states: ready, in_progress, blocked, waiting_review, waiting_approval, completed, cancelled.`] : []),
-      `Write the instructions of each AI so that a new conversation can work from ${a.many ? 'these files' : 'this file'} alone: work asked, project files allowed and forbidden, checks, what counts as a success, and where to write its results.`,
-      'End your answer with one block to copy for each partner:',
+      `Write the instructions of each ${a.alone ? 'agent that has work' : 'AI'} so that a new conversation can work from ${a.many ? 'these files' : 'this file'} alone: work asked, project files allowed and forbidden, checks, what counts as a success, and where to write its results.`,
+      a.alone ? START.crew.last : 'End your answer with one block to copy for each partner:',
     ],
   },
   // A project that already has files for several AIs: the owner chose to go on with a mission, or to start from these files.
   again: {
     title: 'WHAT IS ALREADY THERE', docs: 'Follow-up documents:', rules: 'Rules the AIs already read. Follow them, do not change them:', several: 'several AIs',
+    // What the app saw in the folder: an organisation that is there is kept, and only what is missing is made.
+    parts: { team: 'a team', rules: 'rules for the AIs', follow: 'a follow-up of the work' },
+    state: (a) => (a.blank ? ['This folder is empty: it is a new project, and its whole organisation is to be created, as said below.']
+      : a.follow ? [`AI-Interact found ${a.found}. Keep all of it as it is. For this request, the owner wants new documents, beside those of the follow-up already there.`]
+        : [a.found ? `Part of the organisation is already there: ${a.found}. Keep it as it is. Only the follow-up of the work is missing: that is what you create, as said below.`
+          : 'AI-Interact found no organisation for several AIs in this folder: no team, no rules, no follow-up of the work. It is to be created, as said below.',
+        'The app only looks in the usual places. Before you create a document, check in the project yourself that there is no follow-up already under another name. If you find one, tell the owner and wait for the answer: it can be chosen in AI-Interact.']),
     keep: 'Keep the documents of this mission and the way they are organised. Add one only when something that cannot be done without is missing.',
     only: 'Keep the documents of this mission and the way they are organised. Create no other: what is missing is written in one of them.',
     request: (id) => `Go on with the mission${id ? ` ${id}` : ''} where it stopped.`,
@@ -125,9 +132,28 @@ const START = {
       'If this folder is in a Git repository, look with “git check-ignore” whether it stays out of it. If it does not, tell the owner before you write in it.',
       `Find the line of the mission (<!-- mission id="…" … -->)${a.central ? `, also in ${a.central},` : ''} and update its state and its date. If there is none, add it above the table of tasks:\n   ${START.mark(a)}\n   ${START.states}`,
       'Tell the owner, in a few lines, what is finished, what is left and what is blocked. If TEAM is not the team of the documents, TEAM is right: share out again only what is left, and do not take work away from an AI that is still on it without the owner’s agreement.',
-      'Update the instructions of each partner. A new conversation must be able to work from the document named in its block: goal, work asked, files allowed and forbidden, checks, what counts as a success, and where to write its results.',
-      'Check that every document to be read exists, then end your answer with one block to copy for each partner:',
+      ...(a.alone ? [START.crew.last] : ['Update the instructions of each partner. A new conversation must be able to work from the document named in its block: goal, work asked, files allowed and forbidden, checks, what counts as a success, and where to write its results.',
+      'Check that every document to be read exists, then end your answer with one block to copy for each partner:']),
     ],
+  },
+  // The agents an AI already has, in files of the owner: they are used as they are, and the AI they belong to gives them work itself.
+  crew: {
+    title: 'WORKING WITH THE AGENTS', has: (n) => (n > 1 ? 'Its agents, already described in the files named:' : 'Its agent, already described in the file named:'), more: (n) => `${n} more`,
+    // `role`: the agents of the one that leads that describe its own part; `partners`: another AI has agents too.
+    lines: (a) => [
+      'These agents already exist: use them, by their name and with their instructions. Create no other agent and do not change their files.',
+      'Each AI puts its own agents to work. If your tool can start them, start them. If not, read the file of each one and play its part, one agent after the other.',
+      ...(a.role ? [`${a.role}: this is your own part as the orchestrator. Follow these instructions yourself, without starting a second orchestrator.`] : []),
+      'Give each task to the agent whose part it is. An agent with nothing to do for this request is left aside.',
+      'An agent does not see this conversation: give it the goal, the files allowed and forbidden and the checks expected, and ask it for a short report.',
+      `In the table of tasks, write who does what in this form: ${a.example}. This is how AI-Interact shows where each agent stands. The agents do not change the shared documents: the AI that puts them to work writes their results there.`,
+      ...(a.partners ? ['Another AI has agents too: copy the list of them and these rules in its instructions.'] : []),
+    ],
+    mission: 'request, team, rules, table of tasks, reserved files, then one part per agent (its instructions, then its results) and the summary at the end',
+    tasks: 'Write in TASKS.md, for each task, enough to give it to an agent or to go on with it in a new conversation: goal, work asked, files allowed and forbidden, dependencies, checks, what counts as a success.',
+    last: 'No other AI takes part: there is no message to copy. Tell the owner, in a few lines, which agent does what, then put them to work.',
+    alone: (names) => `You work with your agents: ${names}. Prepare the local coordination, share out the responsibilities before any change to the project, then put them to work yourself.`,
+    yours: (names) => `Your agents: ${names}. Put them to work yourself: the owner has nothing to pass on to them.`,
   },
   short: 'Mission assigned. Read and follow the instructions in:',
   // When several AIs share a document, each one has to know its part.
@@ -137,9 +163,10 @@ const START = {
     own: 'Each partner writes down that the work is taken on, then its results, in its report: work done, files changed, checks really made, limits, what is left, blockers, files freed, date.',
     shared: 'Several AIs write in the same document: read it again right before you write in it, change only your part and the state of your own tasks, and erase nothing the others wrote. Each AI writes there that the work is taken on, then its results: work done, files changed, checks really made, limits, what is left, blockers, date.',
     either: 'Each partner writes down that the work is taken on, then its results, in its report if it has one, otherwise in its part of the common document, read again right before: work done, files changed, checks really made, limits, what is left, blockers, date.',
+    alone: 'Each agent reports to you, and you write its results yourself in the documents of the mission: work done, files changed, checks really made, limits, what is left, blockers, date.',
   },
   duringLines: [
-    'Everyone works in the same folder. Only one writer per project file at a time; the lead keeps the shared documents up to date.',
+    'Everyone works in the same folder. Only one writer per project file at a time; the orchestrator keeps the shared documents up to date.',
     'The messages between AIs are one sentence and a path: “Work finished. Read:”, “Progress available. Read:”, “Mission blocked. Read:”, “Decision needed. Read:”, “Changes requested. Read again:”, “Work validated. Read:”. The owner passes them on.',
     'Read the reports, check the results, update the states and organise the corrections. Count the finished tasks: never make up a percentage.',
     'If an AI has no access to the disk, prepare one complete document that the owner can attach, and point out the sensitive information.',
@@ -188,11 +215,11 @@ const OUTSIDE = {
 
 const RESUME = {
   colon: ': ', semi: '; ',
-  title: 'Takeover', titleFor: (to, from) => `Takeover by ${to}, replacing ${from}`, noId: 'Mission without an identifier', other: 'another AI', owner: 'the owner', theLead: 'the lead',
+  title: 'Takeover', titleFor: (to, from) => `Takeover by ${to}, replacing ${from}`, noId: 'Mission without an identifier', other: 'another AI', owner: 'the owner', theLead: 'the orchestrator',
   intro: 'You go on with an interrupted coordination. This document is enough to start without the old conversation.',
-  introFor: (to, from, lead) => `You are ${to}. You take over from ${from}${lead ? ' as the lead of the whole mission' : ' for the tasks below'}. This document is enough to start without the old conversation.`,
+  introFor: (to, from, lead) => `You are ${to}. You take over from ${from}${lead ? ' as the orchestrator of the whole mission' : ' for the tasks below'}. This document is enough to start without the old conversation.`,
   madeBy: (at) => `Written by AI-Interact on ${at}, from the documents of the mission. These are statements, not checks: look at the real state of the files before you go on.`,
-  goal: 'Goal', goalIn: (n) => `Full request and limits: ${n}`, place: 'Project and folder of the mission', lead: 'Lead', level: 'Level', state: 'Current state', last: 'Last known action',
+  goal: 'Goal', goalIn: (n) => `Full request and limits: ${n}`, place: 'Project and folder of the mission', lead: 'Orchestrator', level: 'Level', state: 'Current state', last: 'Last known action',
   unknown: 'not given in the documents', count: (n, all) => `${n} of ${all} ${all === 1 ? 'task' : 'tasks'} finished`, noCount: 'progress unknown', noticed: ' (noticed by the application)', fileChanged: (n) => `${n} changed`, mission: 'Mission',
   ended: 'Finished, not to be done again', left: 'Still to do', none: 'Nothing', noTable: 'No readable table of tasks: see the documents below.', noneSaid: 'Nothing declared',
   lot: 'Task', nobody: 'nobody', files: 'files', after: 'after', check: 'check', except: 'except', unclear: 'reservation to be checked',
@@ -211,7 +238,7 @@ const RESUME = {
   notes: (owner) => `Details from ${owner}`, next: 'Next steps', read: 'Documents you need', commonRules: (p) => `${p} (common rules, if you can read it)`,
   stepsResume: ['Read the documents you need, then check the real state of the project files.', 'Do not start any finished task again. Point out every difference between the documents and the files.', 'Update the mission line and the tasks, then go on with the first task that can be done.', 'End with a message of one sentence and a path for each AI that has to act.'],
   stepsTakeover: (from, lead) => [`Read the documents you need, then check the real state of the files left by ${from}.`, 'Write down the time you took over in your report before any change.', `Only go on with the tasks that are left. The table of tasks and the reservations are updated by ${lead}: do not change them.`, 'Keep your report up to date, then end with the short message for the lead.'],
-  stepsLead: (from) => ['Read the documents you need, then check the real state of the project files.', `Put your name in the place of ${from} as the lead, in the local mission line and in the central follow-up.`, 'Keep the tasks, the decisions and the participants. Do not start anything finished again.', 'Tell each participant, in one sentence and a path, what changes for them.'],
+  stepsLead: (from) => ['Read the documents you need, then check the real state of the project files.', `Put your name in the place of ${from} as the orchestrator, in the local mission line and in the central follow-up.`, 'Keep the tasks, the decisions and the participants. Do not start anything finished again.', 'Tell each participant, in one sentence and a path, what changes for them.'],
   back: (p, id, ai) => `Write your report in:\n${p}\nFirst line after the title:\n<!-- report mission="${id}" agent="${ai}" status="in_progress" step="accepted" rev="1" updated="[date with time zone]" -->`,
   backAgain: (p) => `Add to your existing report, without erasing it, and raise its revision:\n${p}`,
   levels: { simple: 'simple', standard: 'standard', advanced: 'advanced' },

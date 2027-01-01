@@ -1,8 +1,10 @@
 //! One coordination folder: the documents of a mission shared by several AIs, whoever makes them. Pure text in, plain facts out:
 //! what is not written, or not understood, stays unknown and is never guessed. The disk is read by `src-tauri/src/coord_folders.rs`.
+use super::agents;
 use super::docs::parse_instant;
 use super::folder_words as w;
 use super::locks::{self, Entry};
+use super::made::{Made, Mate, MAX_AGENTS};
 use super::privacy::Privacy;
 use regex::Regex;
 use serde::Serialize;
@@ -46,6 +48,8 @@ pub fn is_read(name: &str) -> bool {
 pub struct Lot {
     pub id: String,
     pub owners: Vec<String>,
+    /// The agents that do it, when the document names them: each is one of an AI of `owners`.
+    pub agents: Vec<By>,
     pub result: String,
     pub files: String,
     pub depends: String,
@@ -77,6 +81,27 @@ impl Lot {
     pub(super) fn is_done(&self) -> bool {
         self.finished || DONE.contains(&self.state)
     }
+}
+
+/// An agent, and the AI that has it (its `key`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct By {
+    pub ai: String,
+    pub name: String,
+    #[serde(skip)]
+    pub(super) key: String,
+}
+/// An agent of an AI: one the form listed, or one the documents name since. It is never counted as one more AI.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Hand {
+    #[serde(skip)]
+    pub(super) key: String,
+    pub name: String,
+    pub about: String,
+    /// "none" while no task names it.
+    pub state: &'static str,
+    pub done: usize,
+    pub total: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -113,6 +138,7 @@ pub struct Member {
     pub rev: Option<String>,
     /// What blocks or has to be decided, as its report says.
     pub note: Option<String>,
+    pub agents: Vec<Hand>,
 }
 
 /// Files reserved in the `LOCKS.json` of the mission itself.
@@ -271,7 +297,7 @@ fn tables(text: &str) -> Vec<(Vec<Option<&'static str>>, Vec<Vec<String>>)> {
         if inside {
             out.last_mut().unwrap().1.push(row);
         } else if is_rule(&row) && head.is_some() {
-            out.push((head.take().unwrap().iter().map(|h| w::column(h)).collect(), Vec::new()));
+            out.push((head.take().unwrap().iter().map(|h| w::loose_column(h)).collect(), Vec::new()));
             inside = true;
         } else {
             head = Some(row);
@@ -280,14 +306,141 @@ fn tables(text: &str) -> Vec<(Vec<Option<&'static str>>, Vec<Vec<String>>)> {
     out
 }
 
+/// The columns of a table of tasks written with other words. "Task | Who | State" is one when it says who does what, and when no table
+/// of the document has lots: a second table never counts the same work twice.
+fn as_lots(mut cols: Vec<Option<&'static str>>, lots_elsewhere: bool) -> Vec<Option<&'static str>> {
+    let has = |cols: &[Option<&'static str>], k: &str| cols.contains(&Some(k));
+    let mut rename = |cols: &mut Vec<Option<&'static str>>, from: &str, to: &'static str| {
+        if let Some(c) = (!has(cols, to)).then(|| cols.iter_mut().find(|c| **c == Some(from))).flatten() {
+            *c = Some(to);
+        }
+    };
+    if !lots_elsewhere && has(&cols, "task") && has(&cols, "state") && (has(&cols, "owner") || has(&cols, "who")) {
+        rename(&mut cols, "task", "lot");
+    }
+    if has(&cols, "lot") {
+        rename(&mut cols, "who", "owner");
+        rename(&mut cols, "task", "result");
+    }
+    cols
+}
+
+/// The place of an AI in the list, and the one of its agent when it is named.
+pub(super) type Who = (usize, Option<usize>);
+
 pub(super) struct Team<'a> {
     pub(super) list: Vec<Member>,
     pub(super) owner_name: &'a str,
     pub(super) pr: &'a Privacy,
+    /// The AIs of the form with the agents they have. Empty when the coordination was not made here.
+    pub(super) crew: &'a [Mate],
 }
 impl Team<'_> {
-    /// The place of an AI in the list, added when it is new. The owner is a person, not one of the AIs.
+    fn leads(&self, key: &str) -> bool {
+        self.list.iter().any(|m| m.lead && m.key == key) || self.crew.iter().any(|m| m.lead && key_of(&m.name) == key)
+    }
+    fn is_agent(&self, k: &str) -> bool {
+        self.list.iter().any(|m| m.agents.iter().any(|h| h.key == k)) || self.crew.iter().any(|m| m.agents.iter().any(|h| agents::key(&h.name) == k))
+    }
+    /// The agent with this name: of this AI, or of any of them, the one that leads first. An AI wins over an agent with its name.
+    pub(super) fn hand(&mut self, raw: &str, of: Option<usize>) -> Option<Who> {
+        let mut k = agents::key(raw);
+        if k.is_empty() || self.crew.iter().all(|m| m.agents.is_empty()) {
+            return None;
+        }
+        // "l'orchestrateur", "the dev": the article is not in the name, unless an agent is called so.
+        if let Some(bare) = ["l-", "le-", "la-", "the-"].iter().find_map(|a| k.strip_prefix(a)).filter(|_| !self.is_agent(&k)) {
+            k = bare.to_string();
+        }
+        let at = |m: &Member| m.agents.iter().position(|h| h.key == k);
+        if let Some(i) = of {
+            return at(&self.list[i]).map(|a| (i, Some(a)));
+        }
+        if self.list.iter().map(|m| &m.name).chain(self.crew.iter().map(|m| &m.name)).any(|n| agents::key(n) == k) {
+            return None;
+        }
+        if let Some((i, a)) = self.list.iter().enumerate().filter_map(|(i, m)| Some((i, at(m)?))).min_by_key(|(i, _)| !self.leads(&self.list[*i].key)) {
+            return Some((i, Some(a)));
+        }
+        let crew = self.crew;
+        let of = crew.iter().filter(|m| m.agents.iter().any(|h| agents::key(&h.name) == k)).min_by_key(|m| !m.lead)?;
+        let i = self.place(&of.name)?;
+        at(&self.list[i]).map(|a| (i, Some(a)))
+    }
+    /// What is added to the name of an AI, when it is one of its agents. A new one is taken only for an AI that has some.
+    fn hand_of(&mut self, i: usize, said: &str) -> Option<usize> {
+        if let Some((_, a)) = self.hand(said, Some(i)) {
+            return a;
+        }
+        let m = &mut self.list[i];
+        if m.agents.is_empty() || m.agents.len() >= MAX_AGENTS || !agents::is_role(said) || agents::leads(said) || said.chars().count() > 40 || said.split_whitespace().count() > 3 {
+            return None;
+        }
+        m.agents.push(Hand { key: agents::key(said), name: self.pr.clean(said.trim()), about: String::new(), state: "none", done: 0, total: 0 });
+        Some(m.agents.len() - 1)
+    }
+    /// An AI and its agent written as one name: "Claude dev".
+    pub(super) fn both(&mut self, name: &str) -> Option<Who> {
+        let said = agents::words(name);
+        let crew = self.crew;
+        let (ai, rest) = crew.iter().filter(|m| !m.agents.is_empty()).find_map(|m| {
+            let n = agents::words(&m.name);
+            (!n.is_empty() && said.len() > n.len() && said.starts_with(&n)).then(|| (m, said[n.len()..].join("-")))
+        })?;
+        if !ai.agents.iter().any(|h| agents::key(&h.name) == agents::key(&rest)) {
+            return None;
+        }
+        let i = self.place(&ai.name)?;
+        self.hand(&rest, Some(i))
+    }
+    /// Who a cell names: an AI, or one of its agents ("dev", "Claude (dev)", "Claude dev", "dev (Claude)"). `near`: the AI of the
+    /// list a text names. Somebody new is added, but never an agent as one more AI.
+    pub(super) fn doer(&mut self, raw: &str, near: fn(&Self, &str) -> Option<usize>) -> Option<Who> {
+        let (name, more) = w::name_role(raw);
+        if let Some(x) = self.hand(&name, None) {
+            let of = more.as_deref().and_then(|m| near(self, m));
+            return of.and_then(|i| self.hand(&name, Some(i))).or(Some(x));
+        }
+        if let Some(x) = self.both(&name) {
+            return Some(x);
+        }
+        if let Some(i) = near(self, &name) {
+            return Some((i, more.and_then(|m| self.hand_of(i, &m))));
+        }
+        let crew = self.crew;
+        if crew.iter().any(|m| !m.agents.is_empty()) && agents::ai_of(&name).is_none() {
+            // "orchestrator", or an agent that was added since.
+            let lead = crew.iter().find(|m| m.lead).map(|m| &m.name);
+            if agents::leads(&name) {
+                return lead.and_then(|n| self.place(n)).map(|i| (i, None));
+            }
+            let of = crew.iter().filter(|m| !m.agents.is_empty()).min_by_key(|m| !m.lead).map(|m| &m.name);
+            if let Some(x) = of.filter(|_| agents::is_role(&name)).and_then(|n| self.place(n)).and_then(|i| self.hand_of(i, &name).map(|a| (i, Some(a)))) {
+                return Some(x);
+            }
+        }
+        self.place(name.trim_start_matches(|c: char| !c.is_alphanumeric())).map(|i| (i, more.and_then(|m| self.hand_of(i, &m))))
+    }
+    /// What a task keeps of them: each AI once, and the agents named.
+    pub(super) fn owners(&self, who: &[Who]) -> (Vec<String>, Vec<By>) {
+        let (mut ais, mut by) = (Vec::new(), Vec::<By>::new());
+        for (i, a) in who {
+            let m = &self.list[*i];
+            if !ais.contains(&m.key) {
+                ais.push(m.key.clone());
+            }
+            if let Some(h) = a.map(|a| &m.agents[a]).filter(|h| !by.iter().any(|b| b.ai == m.key && b.key == h.key)) {
+                by.push(By { ai: m.key.clone(), name: h.name.clone(), key: h.key.clone() });
+            }
+        }
+        (ais, by)
+    }
+    /// The place of an AI in the list, added when it is new: an agent is there as the AI that has it.
     pub(super) fn at(&mut self, raw: &str) -> Option<usize> {
+        self.hand(raw, None).map(|x| x.0).or_else(|| self.place(raw))
+    }
+    /// The owner is a person, not one of the AIs.
+    fn place(&mut self, raw: &str) -> Option<usize> {
         let name = self.pr.clean(raw.trim().trim_matches(['*', '`', '_', '"', '«', '»', ' ']));
         let key = key_of(&name);
         let who = w::fold(&name);
@@ -304,13 +457,27 @@ impl Team<'_> {
             return None;
         }
         let name = if name == key || name.chars().all(|c| !c.is_uppercase()) { name_of(&key) } else { name };
+        let near: Vec<&Mate> = self.crew.iter().filter(|m| may_be_same(&key_of(&m.name), &key)).collect();
+        let mate = near.iter().find(|m| key_of(&m.name) == key).or(near.first().filter(|_| near.len() == 1));
+        let agents = mate.map_or(Vec::new(), |m| {
+            m.agents.iter().take(MAX_AGENTS).filter(|h| !agents::key(&h.name).is_empty())
+                .map(|h| Hand { key: agents::key(&h.name), name: self.pr.clean(&h.name), about: self.pr.clean(&h.about), state: "none", done: 0, total: 0 }).collect()
+        });
         self.list.push(Member {
-            key, name, role: None, lead: false, reviewer: false, state: "unknown", from: "none", done: 0, total: 0, mission: None, report: None, resume: None,
+            agents, key, name, role: None, lead: false, reviewer: false, state: "unknown", from: "none", done: 0, total: 0, mission: None, report: None, resume: None,
             replaces: None, report_state: None, report_ms: None, rev: None, note: None,
         });
         Some(self.list.len() - 1)
     }
     pub(super) fn role(&mut self, raw: &str, role: Option<String>) {
+        // What an agent does is not the role of its AI.
+        if let Some((i, Some(a))) = self.hand(raw, None) {
+            let (pr, h) = (self.pr, &mut self.list[i].agents[a]);
+            if let Some(r) = role.filter(|_| h.about.is_empty()) {
+                h.about = pr.clean(r.trim_matches(['*', ' ']));
+            }
+            return;
+        }
         if let (Some(i), Some(r)) = (self.at(raw), role) {
             let r = self.pr.clean(r.trim_matches(['*', ' ']));
             if self.list[i].role.is_none() && !r.is_empty() {
@@ -322,6 +489,10 @@ impl Team<'_> {
 
 /// `docs`: the documents read (name, text). `names`: every expected document of the folder. Empty when nothing there is a mission.
 pub fn parse(docs: &[(String, String)], names: &[String], owner_name: &str, pr: &Privacy, now: i64) -> Vec<Coordination> {
+    parse_with(docs, names, &[], owner_name, pr, now)
+}
+/// `made`: the coordinations made here, whose form says which agents each AI has.
+pub fn parse_with(docs: &[(String, String)], names: &[String], made: &[Made], owner_name: &str, pr: &Privacy, now: i64) -> Vec<Coordination> {
     let text = |n: &str| docs.iter().find(|(d, _)| d == n).map(|(_, t)| t.as_str());
     let main: Vec<&str> = ["TASKS.md", "MISSION.md", "REGLES.md"].iter().filter_map(|n| text(n)).collect();
     // The last dated line of each mission; without a date, the last one written.
@@ -349,13 +520,14 @@ pub fn parse(docs: &[(String, String)], names: &[String], owner_name: &str, pr: 
         }
         marks.push((String::new(), Mark { attrs: Vec::new() }));
     }
-    marks.into_iter().map(|(id, m)| one(id, &m, alone, docs, &main, names, owner_name, pr, now)).collect()
+    let crew = |id: &str| made.iter().find(|m| !id.is_empty() && m.id.eq_ignore_ascii_case(id)).map_or(&[][..], |m| &m.members[..]);
+    marks.into_iter().map(|(id, m)| { let crew = crew(&id); one(id, &m, alone, docs, &main, names, crew, owner_name, pr, now) }).collect()
 }
 
 #[allow(clippy::too_many_arguments)]
-fn one(id: String, m: &Mark, alone: bool, docs: &[(String, String)], main: &[&str], names: &[String], owner_name: &str, pr: &Privacy, now: i64) -> Coordination {
+fn one(id: String, m: &Mark, alone: bool, docs: &[(String, String)], main: &[&str], names: &[String], crew: &[Mate], owner_name: &str, pr: &Privacy, now: i64) -> Coordination {
     let at = m.at(now);
-    let mut team = Team { list: Vec::new(), owner_name, pr };
+    let mut team = Team { list: Vec::new(), owner_name, pr, crew };
     let mut lead = Some(m.get("owner").to_string()).filter(|s| !s.is_empty());
     let (mut level, mut heading) = (None, None);
     let mut project_name = Some(m.get("project").to_string()).filter(|p| !p.is_empty());
@@ -393,7 +565,10 @@ fn one(id: String, m: &Mark, alone: bool, docs: &[(String, String)], main: &[&st
             }
         }
         let had = !lots.is_empty();
-        for (cols, rows) in tables(t) {
+        let found = tables(t);
+        let of_lots = found.iter().any(|(c, _)| c.contains(&Some("lot")) && c.contains(&Some("state")));
+        for (cols, rows) in found {
+            let cols = as_lots(cols, of_lots);
             let col = |row: &[String], k: &str| cols.iter().position(|c| *c == Some(k)).and_then(|i| row.get(i)).cloned().unwrap_or_default();
             let has = |k: &str| cols.contains(&Some(k));
             if has("ai") && has("role") {
@@ -405,12 +580,13 @@ fn one(id: String, m: &Mark, alone: bool, docs: &[(String, String)], main: &[&st
                 let room = MAX_LOTS.saturating_sub(lots.len());
                 cut |= rows.len() > room;
                 for r in rows.iter().take(room) {
-                    let owners: Vec<String> = w::split_flat(&col(r, "owner")).iter().filter_map(|n| team.at(&w::name_role(n).0).map(|i| team.list[i].key.clone())).collect();
+                    let who: Vec<Who> = w::split_flat(&col(r, "owner")).iter().filter_map(|n| team.doer(n, |t, n| { let k = key_of(n); t.list.iter().position(|m| m.key == k) })).collect();
+                    let (owners, agents) = team.owners(&who);
                     let raw = col(r, "state");
                     let state = w::lot_state(&raw);
                     let c = |k: &str| pr.clean_path(&col(r, k).replace('`', ""));
                     let weight = col(r, "weight").replace(',', ".").trim().parse::<f64>().ok().filter(|x| *x > 0.0 && *x <= 1000.0).map(|x| (x * 100.0).round() as u32).filter(|x| *x > 0);
-                    lots.push(Lot { id: c("lot"), owners, result: c("result"), files: c("files"), depends: c("depends"), check: c("check"), phase: c("phase"), state,
+                    lots.push(Lot { id: c("lot"), owners, agents, result: c("result"), files: c("files"), depends: c("depends"), check: c("check"), phase: c("phase"), state,
                         raw: (state == "unknown").then(|| pr.clean(&raw)), reported: false, weight, finished: false, part: 0,
                         paths: w::paths(&col(r, "files")), joins: w::is_join(&col(r, "result")), builds: w::is_build(&col(r, "result")) || w::is_build(&col(r, "check")) });
                 }
@@ -420,7 +596,8 @@ fn one(id: String, m: &Mark, alone: bool, docs: &[(String, String)], main: &[&st
     // The documents of each AI say who takes part, even when no list does.
     for n in names.iter().filter(|_| alone) {
         if let Some((kind, who)) = of_one(n) {
-            if let Some(i) = team.at(who) {
+            // `RETOUR-DEV.md`, of an agent: not the report of its AI.
+            if let Some(i) = Some(who).filter(|w| team.hand(w, None).is_none()).and_then(|w| team.at(w)) {
                 let slot = match kind { "MISSION" => &mut team.list[i].mission, "RETOUR" => &mut team.list[i].report, _ => &mut team.list[i].resume };
                 // Of several takeovers, the newest: the one with the latest date in its name.
                 let dated = |x: &str| x.strip_suffix(".md").and_then(super::papers::stamp).map(String::from);
@@ -504,6 +681,12 @@ pub(super) struct Parts<'a> {
     pub no_locks: bool,
 }
 
+/// Where somebody stands in their tasks: what needs a look first. A task that is finished for good says nothing while another is left.
+fn stage<'a>(lots: impl Iterator<Item = &'a Lot> + Clone) -> Option<&'static str> {
+    let first = |l: &mut dyn Iterator<Item = &'a Lot>| l.map(|l| l.state).min_by_key(|s| FIRST.iter().position(|f| f == s));
+    first(&mut lots.clone().filter(|l| !l.is_done() && l.state != "cancelled")).or_else(|| first(&mut lots.clone()))
+}
+
 pub(super) fn finish(p: Parts, owner_name: &str, pr: &Privacy) -> Coordination {
     let Parts { id, at, state, mut team, mut lots, cut, locks: read, no_locks } = p;
     let mut to_check = 0;
@@ -528,7 +711,7 @@ pub(super) fn finish(p: Parts, owner_name: &str, pr: &Privacy) -> Coordination {
             }
             lots[*n].state = s;
         }
-        let from_lots = mine.iter().map(|n| lots[*n].state).min_by_key(|s| FIRST.iter().position(|f| f == s));
+        let from_lots = stage(mine.iter().map(|n| &lots[*n]));
         let x = &mut team.list[i];
         (x.state, x.from) = match (said, from_lots) {
             (Some(s), _) if newer && s_known(said) => (s, "report"),
@@ -539,6 +722,12 @@ pub(super) fn finish(p: Parts, owner_name: &str, pr: &Privacy) -> Coordination {
         };
         x.total = mine.iter().filter(|n| lots[**n].state != "cancelled").count();
         x.done = mine.iter().filter(|n| lots[**n].is_done()).count();
+        for h in &mut x.agents {
+            let its: Vec<&Lot> = lots.iter().filter(|l| l.agents.iter().any(|b| b.ai == key && b.key == h.key)).collect();
+            h.state = stage(its.iter().copied()).unwrap_or("none");
+            h.total = its.iter().filter(|l| l.state != "cancelled").count();
+            h.done = its.iter().filter(|l| l.is_done()).count();
+        }
         x.reviewer = !x.lead && (x.role.as_deref().is_some_and(w::is_review) || (!mine.is_empty() && mine.iter().all(|n| w::is_review(&lots[*n].result))));
         if !x.lead && matches!(said, Some("delivered" | "review")) && matches!(x.state, "delivered" | "review") && !matches!(state, "closed" | "cancelled" | "validated") {
             to_check += 1;
@@ -757,5 +946,63 @@ mod tests {
             let c = &read(&[("MISSION.md", &m), ("RETOUR-CODEX.md", &r)])[0];
             assert_eq!((member(c, "CODEX").state, member(c, "CODEX").report.as_deref()), ("blocked", Some("RETOUR-CODEX.md")));
         }
+    }
+
+    fn mate(name: &str, lead: bool, agents: &[&str]) -> Mate {
+        Mate { name: name.into(), role: String::new(), lead, agents: agents.iter().map(|a| super::super::made::Helper { name: a.to_string(), about: String::new() }).collect() }
+    }
+    fn with(members: Vec<Mate>, files: &[(&str, &str)]) -> Coordination {
+        let docs: Vec<(String, String)> = files.iter().map(|(n, t)| (n.to_string(), t.to_string())).collect();
+        let names: Vec<String> = files.iter().map(|(n, _)| n.to_string()).collect();
+        let made = [Made { id: "HUB-1".into(), members, ..Default::default() }];
+        parse_with(&docs, &names, &made, "Aurore", &Privacy::default(), NOW).remove(0)
+    }
+
+    /// However the orchestrator writes them, the agents stay under their AI, each with its own progress.
+    #[test]
+    fn the_agents_of_an_ai_are_not_more_ais() {
+        let rows = "| 1 | Claude (dev) | a | x | - | ok | Validée |\n| 2 | dev | b | x | - | ok | En cours |\n| 3 | Claude tester | c | x | - | ok | En attente |\n| 4 | Designer (Claude) | d | x | - | ok | Bloquée |\n| 5 | Codex | e | x | - | ok | En cours |\n| 6 | orchestrator | f | x | - | ok | En attente |\n";
+        let c = with(vec![mate("Claude", true, &["dev", "tester", "designer", "writer"]), mate("Codex", false, &[])], &[("TASKS.md", &tasks("status=\"in_progress\"", "2026-12-26T10:00+01:00", rows))]);
+        assert_eq!(c.members.iter().map(|m| m.key.as_str()).collect::<Vec<_>>(), ["CLAUDE", "CODEX"]);
+        let hands: Vec<_> = member(&c, "CLAUDE").agents.iter().map(|h| (h.name.as_str(), h.state, h.done, h.total)).collect();
+        assert_eq!(hands, [("dev", "doing", 1, 2), ("tester", "waiting", 0, 1), ("designer", "blocked", 0, 1), ("writer", "none", 0, 0)]);
+        assert_eq!((member(&c, "CLAUDE").done, member(&c, "CLAUDE").total, member(&c, "CODEX").total), (1, 5, 1));
+        assert_eq!(c.lots.iter().map(|l| l.agents.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join("+")).collect::<Vec<_>>(), ["dev", "dev", "tester", "designer", "", ""]);
+        assert!(c.lots.iter().all(|l| l.owners.len() == 1));
+        assert_eq!(c.progress.map(|p| (p.done, p.total)), Some((1, 6)));
+    }
+
+    /// "Task | Who | State" is a table of tasks too, unless the document has one of lots: nothing is counted twice.
+    #[test]
+    fn a_table_of_tasks_is_read_with_the_words_people_use() {
+        let doc = |body: &str| format!("# HUB-1\n<!-- mission id=\"HUB-1\" status=\"in_progress\" owner=\"claude\" title=\"Refonte\" updated=\"2026-12-26T10:00+01:00\" -->\n\n{body}");
+        let seen = |body: &str| {
+            let c = with(vec![mate("Claude", true, &["dev", "tester"])], &[("MISSION.md", &doc(body))]);
+            (c.progress.map(|p| (p.done, p.total)), c.lots.iter().map(|l| format!("{}:{}:{}", l.id, l.result, l.agents.iter().map(|a| a.name.as_str()).collect::<String>())).collect::<Vec<_>>())
+        };
+        let want = (Some((1, 2)), vec!["1:a:dev".to_string(), "2:b:tester".to_string()]);
+        for head in ["| Tâche | Responsable | Résultat | État |", "| Lot | Qui | Tâche | Statut |", "| Task | Agent | Result | State |"] {
+            assert_eq!(seen(&format!("{head}\n|---|---|---|---|\n| 1 | Claude (dev) | a | completed |\n| 2 | tester | b | in_progress |\n")), want, "{head}");
+        }
+        assert_eq!(seen("| Tâche | Qui | État |\n|---|---|---|\n| la page | dev | validée |\n").0, Some((1, 1)));
+        assert_eq!(seen("| Tâche | État |\n|---|---|\n| la page | validée |\n"), (None, vec![]), "nobody is named");
+        let two = format!("{HEAD}| 1 | dev | a | x | - | ok | Validée |\n\n| Tâche | Qui | État |\n|---|---|---|\n| la même | dev | en cours |\n");
+        assert_eq!(seen(&two), (Some((1, 1)), vec!["1:a:dev".to_string()]));
+    }
+
+    /// Without the form of a coordination made here, nothing changes: a name nobody knows is still somebody.
+    #[test]
+    fn without_a_form_a_name_stays_what_it_was() {
+        let t = tasks("status=\"in_progress\"", "2026-12-26T10:00+01:00", "| 1 | Claude | a | x | - | ok | En cours |\n| 2 | dev | b | x | - | ok | En cours |\n");
+        let c = &read(&[("TASKS.md", &t)])[0];
+        assert_eq!(c.members.iter().map(|m| (m.key.as_str(), m.agents.len())).collect::<Vec<_>>(), [("CLAUDE", 0), ("DEV", 0)]);
+    }
+
+    /// The report of an agent is not the one of its AI, and the one of another AI still is.
+    #[test]
+    fn a_document_of_an_agent_is_not_the_one_of_its_ai() {
+        let t = tasks("status=\"in_progress\"", "2026-12-26T10:00+01:00", "| 1 | Claude (dev) | a | x | - | ok | En cours |\n");
+        let c = with(vec![mate("Claude", true, &["dev"]), mate("Codex", false, &[])], &[("TASKS.md", &t), ("RETOUR-DEV.md", ""), ("RETOUR-CODEX.md", "")]);
+        assert_eq!(c.members.iter().map(|m| (m.key.as_str(), m.report.as_deref())).collect::<Vec<_>>(), [("CLAUDE", None), ("CODEX", Some("RETOUR-CODEX.md"))]);
     }
 }

@@ -1,7 +1,8 @@
 // Files that already make several AIs work together: what is offered, how the form and the settings are filled, and the message.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { MAX_DIRS, MAX_FILES, addDir, choicesOf, choose, filesLeft, filesOf, filesToTick, forget, hasFollowUp, isFollowed, isSomething, settingsFrom, tick, tickDir } from '../../ui/coordination/existing.js';
+import { MAX_DIRS, MAX_FILES, addDir, choicesOf, choose, filesLeft, filesOf, filesToTick, forget, hasFollowUp, isFollowed, isSomething, settingsFrom, takeCrew, tick, tickDir } from '../../ui/coordination/existing.js';
+import { standing } from '../../ui/coordination/crew.js';
 import { addMember, composeStart, newDraft, problems } from '../../ui/coordination/start.js';
 
 const mate = (name, lead = false, role = null) => ({ name, role, lead });
@@ -159,7 +160,36 @@ test('a fresh start names the rules only, and a folder without anything gives th
   choose(d, pickOf(s, 'fresh'));
   const text = composeStart(d, { lang: 'en' });
   assert.ok(text.includes('- CLAUDE.md (Claude)') && !text.includes('Follow-up documents'));
-  assert.ok(!composeStart(filled({ what: 'x', seen: seen() }), { lang: 'en' }).includes('ALREADY THERE'));
+  assert.ok(!composeStart(filled({ what: 'x' }), { lang: 'en' }).includes('ALREADY THERE'), 'the folder was not looked at');
+});
+
+test('what is already there, or to be made: said for each part, and told to the orchestrator', () => {
+  const rules = [{ path: 'CLAUDE.md', ai: 'Claude', dir: false }], places = [{ sub: 'docs', files: ['TODO.md'] }];
+  const crew = { ais: [{ name: 'Claude', role: null, lead: true }], agents: [{ id: 'claude/dev', name: 'dev', about: '', ai: 'Claude', from: '.claude/agents/dev.md', scope: 'project', on: true, leads: false }], more: false };
+  const of = (s, c = null) => { const d = filled({ what: 'x', seen: seen(s) }); takeCrew(d, c); return d; };
+  const kinds = [[{}, null, 'new'], [{ rules }, null, 'part'], [{ rules }, crew, 'part'], [{ places }, null, 'part'], [{ places }, crew, 'there'], [{ rules, places }, crew, 'there']];
+  for (const [s, c, kind] of kinds) assert.equal(standing(of(s, c)).kind, kind, JSON.stringify(s));
+  assert.equal(standing(filled({})), null, 'nothing is said of a folder that was not looked at');
+  const d = of({ rules }, crew);
+  assert.deepEqual([standing(d).n, standing(d).team], [1, [{ name: 'Claude', lead: true }]]);
+  // The agents of every project, or those nobody is sure of, are not the setup of this one.
+  const user = { ais: [], agents: [{ ...crew.agents[0], scope: 'user' }, { ...crew.agents[0], id: 'x', on: false }], more: false };
+  assert.equal(standing(of({}, user)).kind, 'new');
+  // The documents of a mission name the team when nothing else does.
+  assert.deepEqual(standing(of({ missions: [mission()] })).team.map((a) => a.name), ['Codex', 'Gemini', 'Zed AI']);
+
+  const say = (x, lang = 'en') => composeStart(x, { lang });
+  assert.match(say(of({ blank: true })), /This folder is empty: it is a new project/);
+  assert.ok(!say(of({ blank: true, rules })).includes('is empty'), 'rules in a hidden folder are something');
+  assert.match(say(of({})), /found no organisation for several AIs[^]*check in the project yourself/);
+  assert.match(say(d), /already there: a team and rules for the AIs\. Keep it as it is\. Only the follow-up/);
+  assert.match(say(d, 'fr'), /existe déjà : une équipe et des règles pour les IA\. Garde-la telle quelle/);
+  const all = of({ rules, places }, crew);
+  choose(all, pickOf(all.seen, 'fresh'));
+  assert.match(say(all), /found a team, rules for the AIs and a follow-up of the work\. Keep all of it/);
+  // With files of their own, nothing is to be made.
+  choose(all, pickOf(all.seen, 'files'));
+  assert.ok(!/AI-Interact found|to be created/.test(say(all)));
 });
 
 test('a coordination folder given as the project is not nested, and a name on two lines stays on one', () => {

@@ -2,6 +2,7 @@
 // "Start a coordination" (start-dialog.js) or in the settings (view.js). Pure (no DOM), tested by tests/js/coordination-existing.test.mjs.
 // Nothing is taken over by itself: the owner chooses, and no file is changed here. The files an owner already works with may have any
 // name: they say which ones, and nobody asks them to rename or to split anything.
+import { NONE, chosenOf, isAi, keyOf, leadOf, ownerOf, pickAgents } from './crew.js';
 import { KNOWN_AIS, baseName, cleanPath, dirsOf, join, member } from './start.js';
 
 const FOLDER = 'ai-coordination';
@@ -69,12 +70,41 @@ export function tickDir(draft, path, on) {
 }
 
 const baseOf = (name) => KNOWN_AIS.find((k) => low(name) === low(k) || new RegExp(`^${k} \\d+$`, 'i').test(name)) ?? null;
+/** A row of the form for an AI found in the files: its number stays, "Claude 2" is a Claude. */
+const row = (name, role = '') => ({ ...member(name.replace(/ \d+$/, ''), name), role });
+
+/** Who takes part when a folder is given without anything said: who the files speak of, or else the AIs whose rules are there. One AI
+ *  alone with its agents is a team; without any, the usual ones come beside it. */
+const USUAL = ['Claude', 'Codex'];
+function teamOf(draft) {
+  const crew = draft.crew ?? NONE;
+  const rules = [...new Set((draft.seen?.rules ?? []).map((r) => r.ai).filter(Boolean))].sort((a, b) => (b === USUAL[0]) - (a === USUAL[0])).slice(0, 4);
+  const team = crew.ais.length ? crew.ais.map((a) => row(a.name, a.role ?? '')) : rules.map((n) => row(n));
+  const some = (m) => crew.agents.some((a) => a.on && a.scope !== 'user' && (!a.ai || isAi(m, a.ai)));
+  for (const n of USUAL) if (!team.length || (team.length < 2 && !some(team[0]) && !isAi(team[0], n))) team.push(row(n));
+  return { team, lead: team[Math.max(0, crew.ais.findIndex((a) => a.lead))].id };
+}
+/** What was found fills the team by itself, as long as the owner did not change it. A mission that goes on keeps its own. */
+export function propose(draft) {
+  if (draft.mine || draft.edit || draft.reuse?.kind === 'mission') return;
+  const next = teamOf(draft), as = ({ team, lead }) => JSON.stringify(team.map((m) => [m.name, m.role, m.id === lead]));
+  if (as(next) !== as(draft)) Object.assign(draft, next);
+}
+/** What the app found, or found again with the files the owner added. */
+export function takeCrew(draft, crew) {
+  draft.crew = crew ?? null;
+  propose(draft);
+}
+/** The team comes from what is in the files. */
+export const isFound = (draft) => !draft.mine && !draft.edit && draft.reuse?.kind !== 'mission' && !!draft.crew?.ais.length;
+
 const sameTeam = (a, b) => a.length === b.length && a.every((m, i) => m === b[i]);
 
 /** Another folder was given, or nothing was found: the form goes back to what it was before the takeover. */
 export function forget(draft) {
   restore(draft);
-  draft.seen = null; draft.reuse = null; draft.files = []; draft.added = []; draft.dirs = [];
+  draft.seen = null; draft.reuse = null; draft.files = []; draft.added = []; draft.dirs = []; draft.crew = null; draft.picked = {}; draft.agentDirs = [];
+  propose(draft);
 }
 function restore(draft) {
   const b = draft.before;
@@ -95,14 +125,19 @@ export function choose(draft, choice) {
   // Files of their own: nothing else is created, unless the owner wants it.
   if (other) draft.only = choice?.kind === 'files';
   const m = choice?.mission;
-  if (!m) return;
+  if (!m) { propose(draft); return; }
   const old = { team: draft.team, lead: draft.lead, level: draft.level };
   if (m.members.length) {
-    const team = m.members.map((x) => { const base = baseOf(x.name); return { ...member(base, x.name, !base), role: x.role ?? '' }; });
-    const lead = team[Math.max(0, m.members.findIndex((x) => x.lead))];
-    // A mission with one name: the others of the form stay beside it.
-    if (team.length < 2) team.push(...draft.team.filter((x) => low(x.name) !== low(team[0].name)).slice(0, 1));
-    draft.team = team; draft.lead = lead.id;
+    // Its documents may name the agents one by one ("dev", "tester"): they stay under their AI.
+    const agentOf = (x) => (baseOf(x.name) ? null : draft.crew?.agents.find((a) => keyOf(a.name) === keyOf(x.name)) ?? null);
+    const hands = m.members.map(agentOf).filter(Boolean), ais = m.members.filter((x) => !agentOf(x));
+    const team = ais.map((x) => { const base = baseOf(x.name); return { ...member(base, x.name, !base), role: x.role ?? '' }; });
+    if (!team.length) team.push(...teamOf(draft).team.slice(0, 1));
+    Object.assign(draft, { team, lead: team[Math.max(0, ais.findIndex((x) => x.lead))].id });
+    for (const a of hands) if (!ownerOf(draft, a)) team.push(row(a.ai));
+    pickAgents(draft, hands, true);
+    // A mission with one name: another one of the form stays beside it, unless its agents do the work.
+    if (team.length < 2 && !chosenOf(draft, leadOf(draft)).length) team.push(...old.team.filter((x) => low(x.name) !== low(team[0].name)).slice(0, 1));
   }
   if (m.level) draft.level = m.level;
   draft.before = { ...old, taken: { team: [...draft.team], lead: draft.lead, level: draft.level } };

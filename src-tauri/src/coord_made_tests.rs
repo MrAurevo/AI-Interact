@@ -1,6 +1,7 @@
 //! Tests of `coord_made.rs`: a child of `coord::tests`, for its helpers. Made-up projects in a temporary folder only.
 use super::*;
 use crate::coord::made::Ask;
+use memcore_core::coord::made::{Helper, Mate};
 
 const ONE_FILE: &str = "# Notre projet\n\n## Claude\n- [x] Le moteur\n- [ ] La page (en cours)\n\n## Codex\n- [x] Les tests\n- [ ] La relecture\n";
 
@@ -483,4 +484,35 @@ fn a_private_project_stays_private_after_it_left_the_settings() {
     assert_eq!((s.made[0].private, s.made[0].title.as_str()), (true, "[private]: redo the page"));
     let s = c.set(serde_json::json!({ "projects": [] })).unwrap();
     assert_eq!((s.made[0].project.as_deref(), s.made[0].private, s.made[0].title.as_str()), (None, true, "[private]: redo the page"));
+}
+
+/// The agents of an AI are kept with it, cut when they are too long or too many, and its tile shows what each one does.
+#[test]
+fn the_agents_of_an_ai_are_kept_and_followed() {
+    let e = env();
+    let p = folder(&e, "atlas");
+    let c = on(&e);
+    let mut a = ask(&p, &[]);
+    let helper = |name: &str, about: &str| Helper { name: name.into(), about: about.into() };
+    a.members[0].agents = vec![helper("dev", "Writes\nthe code"), helper("tester", &"x".repeat(900)), helper("  ", "nobody")];
+    a.members[1].agents = (0..90).map(|i| helper(&format!("a{i}"), "")).collect();
+    let id = c.create(a).unwrap().id;
+    let made = look(&c).made;
+    let kept = &made[0].members;
+    assert_eq!(kept[0].agents.iter().map(|h| h.name.as_str()).collect::<Vec<_>>(), ["dev", "tester"]);
+    assert!(!kept[0].agents[0].about.contains('\n') && kept[0].agents[1].about.chars().count() <= 160);
+    assert_eq!(kept[1].agents.len(), memcore_core::coord::made::MAX_AGENTS);
+    put(p.join("AI-Coordination").join(&id).join("MISSION.md"), &format!("# {id}\n<!-- mission id=\"{id}\" status=\"in_progress\" owner=\"Claude\" title=\"The engine\" updated=\"2026-12-26T10:00+01:00\" -->\n\n| Task | Owner | Result | State |\n|---|---|---|---|\n| 1 | Claude (dev) | Engine | completed |\n| 2 | tester | Tests | in_progress |\n"));
+    let s = look(&c);
+    let f = s.body.folders.iter().find(|f| f.info.id.eq_ignore_ascii_case(&id)).expect("a tile");
+    let lead = f.info.members.iter().find(|m| m.key == "CLAUDE").unwrap();
+    assert_eq!(lead.agents.iter().map(|h| (h.name.as_str(), h.state, h.done, h.total)).collect::<Vec<_>>(), [("dev", "closed", 1, 1), ("tester", "doing", 0, 1)]);
+    assert!(f.info.members.iter().all(|m| m.key == "CLAUDE" || m.key == "CODEX"), "no agent became one more AI");
+}
+
+/// What an earlier version kept has no agents: it is read as it is.
+#[test]
+fn a_coordination_kept_before_has_no_agents() {
+    let m: Mate = serde_json::from_str(r#"{"name":"Claude","role":"","lead":true}"#).unwrap();
+    assert!(m.agents.is_empty());
 }

@@ -1,10 +1,12 @@
 // The window "Start a coordination": the project, what has to be done, the files to work with, the team. The button "Create" adds the
-// project and its tile; the message for the lead AI is in that tile. The folder given is looked at once, for files that already make
-// several AIs work together: the owner then says what to do with them (existing.js). No file of the project is written from here.
+// project and its tile; the message for the orchestrator is in that tile. The folder given is looked at once, for files that already make
+// several AIs work together: the owner then says what to do with them (existing.js). The agents described there show under their AI
+// (crew.js), with nothing to add by hand. No file of the project is written from here.
 import { mountFace } from '../faces/catalog.js';
+import { MAX_AGENTS, absent, agentsOf, isOn, pickAgents, placesOf, standing } from './crew.js';
 import { h, icon, setText } from './dom.js';
-import { MAX_DIRS, MAX_FILES, addDir, choicesOf, choose, filesLeft, filesToTick, forget, hasFollowUp, isSomething, samePath, tick, tickDir } from './existing.js';
-import { KNOWN_AIS, LEVELS, addMember, baseName, cleanPath, isFullPath, levelOf, newDraft, problems, removeMember, suggestLevel } from './start.js';
+import { MAX_DIRS, MAX_FILES, addDir, choicesOf, choose, filesLeft, filesToTick, forget, hasFollowUp, isFound, samePath, takeCrew, tick, tickDir } from './existing.js';
+import { KNOWN_AIS, LEVELS, addMember, baseName, cleanPath, dirsOf, isFullPath, levelOf, newDraft, problems, removeMember, suggestLevel } from './start.js';
 import { askOf, tooLong } from './create.js';
 
 /** The places and their documents, in one line; `here` names the folder itself. */
@@ -79,7 +81,7 @@ export function openStart({ host, t, api, draft, config = null, opener, onCreate
     if (at === lookedAt) return;
     const mine = ++turn;
     lookedAt = at;
-    if (draft.seen || draft.reuse) { forget(draft); drawTeam(); changed('path'); }
+    if (draft.seen || draft.reuse) { forget(draft); sought = null; crewTurn++; drawTeam(); changed('path'); }
     drawOld();
     say('');
     if (!isFullPath(at)) { say(at ? '' : x('first')); return; }
@@ -89,29 +91,46 @@ export function openStart({ host, t, api, draft, config = null, opener, onCreate
     // The window was closed, or another folder was given meanwhile.
     if (mine !== turn || cleanPath(draft.path) !== at || !d.isConnected) return;
     say(code ? x(code) : '');
-    if (seen) { draft.seen = seen; drawOld(); changed('path'); }
+    if (!seen) return;
+    draft.seen = seen;
+    takeCrew(draft, seen.crew);
+    drawOld(); drawTeam(); changed('path');
+    // Folders of agents given before the project count too.
+    if (draft.agentDirs.length) await seek(); else sought = asked();
+  }
+  /** Is there already a way of working with several AIs here, or is it to be made? The three parts of it, each found or not. */
+  const arch = h('div', { cls: 'cb-new-arch', attrs: { role: 'status' } }), archTitle = h('b', { attrs: { id: ids('old') } });
+  function drawArch() {
+    const s = standing(draft), seen = draft.seen;
+    if (!s) { arch.replaceChildren(); return; }
+    const own = draft.reuse?.kind === 'files', names = s.team.map((a) => (a.lead ? x('arch.lead', { name: a.name }) : a.name)).join(', ');
+    const part = (on, text) => h('p', { cls: 'cb-arch-part', dataset: { on: String(!!on) }, text });
+    setText(archTitle, x(s.blank ? 'arch.blank' : `arch.${s.kind}`));
+    const team = s.n ? (names ? x('arch.teamN', { names, n: s.n }) : x('arch.agents', { n: s.n })) : names ? x('arch.team', { names }) : x('arch.noTeam');
+    const follow = s.follow ? (seen.places.length ? x('docs', { list: placesText(seen, x('here')) }) : x('arch.follow')) : x(own ? 'arch.followOwn' : 'arch.noFollow');
+    arch.replaceChildren(archTitle, part(s.who, team), part(s.rules, s.rules ? x('rules', { list: rulesText(seen, x('several')) }) : x('arch.noRules')), part(s.follow, follow),
+      ...(!s.follow && !own && seen.texts?.length ? [h('p', { text: x('arch.other') })] : []));
   }
   function drawOld() {
     const seen = draft.seen;
     old.hidden = !seen;
     if (!seen) { old.replaceChildren(); return; }
-    const some = isSomething(seen), asked = hasFollowUp(seen);
+    const asked = hasFollowUp(seen);
+    drawArch();
     const row = (c) => {
       const m = c.mission, place = m?.sub || x('here');
       const text = m ? [m.id ? x('mission', { id: m.id }) : x('missionNoId', { place }), m.title, m.members?.length ? x('missionD', { state: t(`coord.b.st.${m.state}`), team: m.members.map((a) => a.name).join(', ') }) : m.state ? t(`coord.b.st.${m.state}`) : '']
         : [x(`${c.kind}T`), null, x(`${c.kind}D`)];
       // With nothing to go on with, new files are what happens unless the owner says otherwise.
       const on = draft.reuse ? draft.reuse.key === c.key : !asked && c.kind === 'fresh';
-      const dot = h('input', { attrs: { type: 'radio', name: ids('reuse'), checked: on }, dataset: { field: 'reuse', fk: `reuse-${c.key}` }, on: { change: () => { choose(draft, c); drawOld(); old.querySelector(`[data-fk="${CSS.escape(`reuse-${c.key}`)}"]`)?.focus(); drawTeam(); changed('reuse'); } } });
+      const dot = h('input', { attrs: { type: 'radio', name: ids('reuse'), checked: on }, dataset: { field: 'reuse', fk: `reuse-${c.key}` }, on: { change: () => { choose(draft, c); drawOld(); old.querySelector(`[data-fk="${CSS.escape(`reuse-${c.key}`)}"]`)?.focus(); drawTeam(); changed('reuse'); seek(); } } });
       return h('label', { cls: 'cb-new-oldrow' }, dot, h('span', {}, h('b', { text: text[0] }), text[1] ? h('span', { text: text[1] }) : null, h('small', { text: text[2] })));
     };
     // A tile whose message is written again keeps the mission it was about, even when a new look would give another one.
     const choices = choicesOf(seen), kept = draft.reuse?.kind === 'mission' && !choices.some((c) => c.key === draft.reuse.key) ? [draft.reuse] : [];
     const kind = draft.reuse?.kind, m = draft.reuse?.mission;
     old.replaceChildren(...[
-      h('b', { text: x(some ? 'title' : 'titleNone'), attrs: { id: ids('old') } }),
-      seen.places.length && kind !== 'files' ? h('p', { text: x('docs', { list: placesText(seen, x('here')) }) }) : null,
-      seen.rules.length && kind !== 'files' ? h('p', { text: x('rules', { list: rulesText(seen, x('several')) }) }) : null,
+      arch,
       seen.closed ? h('p', { text: x('closed', { n: seen.closed }) }) : null,
       seen.more ? h('p', { text: x('more') }) : null,
       h('fieldset', { cls: 'cb-new-set' }, h('legend', { text: x('ask') }), [...kept, ...choices].map(row)),
@@ -128,7 +147,7 @@ export function openStart({ host, t, api, draft, config = null, opener, onCreate
     const item = (f) => {
       const c = h('input', { attrs: { type: 'checkbox' }, dataset: { fk: `file-${f.path}` }, on: { change: () => {
         if (c.checked && draft.files.length >= MAX_FILES) { c.checked = false; tell(x('tooManyFiles', { n: MAX_FILES })); return; }
-        tick(draft, f.path, c.checked); tell(''); changed('reuse');
+        tick(draft, f.path, c.checked); tell(''); changed('reuse'); seek();
       } } });
       c.checked = ticked(f);
       return h('label', { cls: 'cb-check cb-new-box' }, c, h('span', {}, h('code', { text: f.name }), f.kind === 'rules' ? h('small', { text: ` ${x('isRules', { ai: f.ai || x('several') })}` }) : null));
@@ -136,7 +155,7 @@ export function openStart({ host, t, api, draft, config = null, opener, onCreate
     const dir = (f) => {
       const c = h('input', { attrs: { type: 'checkbox' }, dataset: { fk: `dir-${f.path}` }, on: { change: () => {
         if (!tickDir(draft, f.path, c.checked)) { c.checked = false; tell(x('tooManyDirs', { n: MAX_DIRS })); return; }
-        drawOld(); changed('reuse');
+        drawOld(); changed('reuse'); seek();
         [...old.querySelectorAll('[data-fk]')].find((e) => e.dataset.fk === `dir-${f.path}`)?.focus();
       } } });
       c.checked = f.on;
@@ -148,7 +167,7 @@ export function openStart({ host, t, api, draft, config = null, opener, onCreate
       const now = old.querySelector('.cb-new-files [role="status"]');
       if (now) { now.hidden = !text; setText(now, text); }
       old.querySelector(`[data-fk="${key}"]`)?.focus();
-      changed('reuse');
+      changed('reuse'); seek();
     };
     const addWhole = button(x('addDir'), async () => {
       addWhole.disabled = true;
@@ -181,28 +200,112 @@ export function openStart({ host, t, api, draft, config = null, opener, onCreate
   }
 
   // ---- team
-  const rows = h('div', { cls: 'cb-new-team' });
-  const adds = h('div', { cls: 'cb-new-adds' }, KNOWN_AIS.map((a) => button(a, () => { addMember(draft, a); drawTeam(); changed('team'); }, { ic: 'plus', attrs: { 'aria-label': tn('add', { name: a }) } })),
-    button(tn('addOther'), () => { addMember(draft); drawTeam(); changed('team'); rows.querySelector('.cb-new-ai:last-child .cb-new-name')?.focus(); }, { ic: 'plus' }));
-  const shown = (m) => m.name.trim() || tn('unnamed');
+  const rows = h('div', { cls: 'cb-new-team' }), fromFiles = h('p', { cls: 'cb-hint', text: tn('crewFound') }), adds = h('div', { cls: 'cb-new-adds' });
+  const shown = (m) => m.name.trim() || tn('unnamed'), mine = () => { draft.mine = true; changed('team'); };
+  // What the files say of the team is read again each time files or folders are added to the project.
+  let crewTurn = 0, sought = null, seeking = Promise.resolve();
+  const also = () => { const own = draft.reuse?.kind === 'files'; return { files: own ? draft.files : [], dirs: own ? dirsOf(draft) : [], agentDirs: draft.agentDirs }; };
+  const asked = () => JSON.stringify([cleanPath(draft.path), also()]);
+  function seek() {
+    const key = asked(), at = cleanPath(draft.path), base = isFullPath(at) ? at : '', turn = ++crewTurn;
+    if (key === sought || (!base && !draft.agentDirs.length)) return seeking;
+    sought = key;
+    seeking = (async () => {
+      let crew = null;
+      try { crew = await api.lookAgents(base, also()); } catch (_) { if (turn === crewTurn) sought = null; return; }
+      if (turn !== crewTurn || !d.isConnected) return;
+      takeCrew(draft, crew); drawArch(); drawTeam(); changed(null);
+    })();
+    return seeking;
+  }
+  const crewSaid = h('p', { cls: 'cb-hint', attrs: { role: 'status', hidden: true } });
+  const sayCrew = (text) => { crewSaid.hidden = !text; setText(crewSaid, text); };
+  const agentDirs = h('div', { cls: 'cb-new-dirs' });
+  /** Agents kept anywhere else on this computer. */
+  const addAgents = button(tn('addAgents'), async () => {
+    addAgents.disabled = true;
+    try {
+      const got = await api.chooseDir(draft.seen?.folder ?? cleanPath(draft.path));
+      if (!got || !d.isConnected) return;
+      // A folder of agents does not have to be one that could be followed: only what is out of reach is refused.
+      if (['gone', 'refused'].includes(got.state)) { sayCrew(x(`dir.${got.state}`, { name: got.path })); return; }
+      const before = new Set((draft.crew?.agents ?? []).map((a) => a.id)), known = draft.agentDirs.some((p) => samePath(p, got.path));
+      if (!known) draft.agentDirs.push(got.path);
+      await seek();
+      const n = (draft.crew?.agents ?? []).filter((a) => !before.has(a.id)).length;
+      if (!n && !known) { draft.agentDirs = draft.agentDirs.filter((p) => p !== got.path); sought = asked(); }
+      sayCrew(tn(n ? 'agentsGot' : 'agentsNone', { n })); drawTeam();
+    } catch (_) { sayCrew(x('pickFilesFail')); } finally { addAgents.disabled = false; addAgents.focus(); }
+  }, { ic: 'plus', key: 'add-agents' });
+  const unfoldedFor = new Set();
+  /** The agents of an AI, under its row: those of the project, then those the owner has in every project, folded. */
+  function agentsUnder(m) {
+    const all = agentsOf(draft, m);
+    if (!all.length) return null;
+    const part = (list, title, key) => {
+      const count = h('span'), onNow = () => list.filter((a) => isOn(draft, a)).length, every = button('', () => {
+        const room = pickAgents(draft, list, onNow() < list.length);
+        sayCrew(room ? '' : tn('tooManyAgents', { n: MAX_AGENTS })); drawTeam(`all-${key}-${m.id}`); changed('team');
+      }, { cls: 'cb-new-every', key: `all-${key}-${m.id}` });
+      const told = () => { const on = onNow(); setText(count, tn(title, { on, n: list.length })); setText(every, tn(on < list.length ? 'allOn' : 'allOff')); };
+      const item = (a) => {
+        const c = h('input', { attrs: { type: 'checkbox' }, dataset: { fk: `agent-${a.id}` }, on: { change: () => {
+          const ok = pickAgents(draft, [a], c.checked);
+          if (!ok) c.checked = false;
+          sayCrew(ok ? '' : tn('tooManyAgents', { n: MAX_AGENTS })); told(); changed('team');
+        } } });
+        c.checked = isOn(draft, a);
+        return h('label', { cls: 'cb-check cb-new-agent', attrs: { title: [a.about, a.from].filter(Boolean).join('\n') } }, c, h('span', {}, h('b', { text: a.name }), a.leads ? h('em', { text: tn('agentLeads') }) : null, a.about ? h('small', { text: a.about }) : null));
+      };
+      told();
+      return { count, every: list.length > 1 ? every : null, grid: h('div', { cls: 'cb-new-agents', dataset: { scroll: `${key}-${m.id}` } }, list.map(item)) };
+    };
+    const own = all.filter((a) => a.scope !== 'user'), everywhere = all.filter((a) => a.scope === 'user'), box = h('div', { cls: 'cb-new-crew', attrs: { role: 'group', 'aria-label': tn('agentsOf', { name: shown(m) }) } });
+    if (own.length) {
+      const p = part(own, 'agents', 'own'), at = placesOf(own);
+      box.append(h('div', { cls: 'cb-new-crewhead' }, h('span', {}, p.count, ' ', h('small', { text: tn('agentsIn', { list: [...at.slice(0, 3), ...(at.length > 3 ? ['…'] : [])].join(', ') }) })), p.every ?? ''), p.grid);
+    }
+    if (everywhere.length) {
+      const p = part(everywhere, 'personal', 'all'), key = m.id;
+      box.append(h('details', { attrs: { open: unfoldedFor.has(key) || everywhere.some((a) => isOn(draft, a)) }, on: { toggle: (e) => { if (e.target.open) unfoldedFor.add(key); else unfoldedFor.delete(key); } } }, h('summary', {}, p.count), h('div', { cls: 'cb-new-crewhead' }, h('small', { text: tn('personalHint') }), p.every ?? ''), p.grid));
+    }
+    return box;
+  }
+  function drawAdds() {
+    const n = new Map(absent(draft)), others = [...new Set((draft.crew?.agents ?? []).map((a) => a.ai))].filter((a) => a && !KNOWN_AIS.includes(a));
+    adds.replaceChildren(...[...KNOWN_AIS, ...others].map((a) => button(n.has(a) ? tn('withAgents', { name: a, n: n.get(a) }) : a, () => { addMember(draft, a); drawTeam(); changed('team'); }, { ic: 'plus', key: `add-${a}`, attrs: { 'aria-label': tn('add', { name: n.has(a) ? tn('withAgents', { name: a, n: n.get(a) }) : a }) } })),
+      button(tn('addOther'), () => { addMember(draft); drawTeam(); changed('team'); [...rows.querySelectorAll('.cb-new-name')].pop()?.focus(); }, { ic: 'plus', key: 'add-other' }));
+    agentDirs.hidden = !draft.agentDirs.length;
+    agentDirs.replaceChildren(...draft.agentDirs.map((p) => h('div', {}, icon('file'), h('code', { text: p }), button('', () => { draft.agentDirs = draft.agentDirs.filter((o) => o !== p); sayCrew(''); drawTeam(); seek(); addAgents.focus(); }, { ic: 'cross', cls: 'cb-iconbtn', attrs: { 'aria-label': tn('remove', { name: p }) } }))));
+  }
   function drawTeam(focus = null) {
     for (const f of faces) f.dispose();
     faces = [];
-    rows.replaceChildren(...draft.team.map((m) => {
+    // Drawn again while the owner is in it: the place, the selection and the scroll stay.
+    const was = [rows, adds].some((e) => e.contains(document.activeElement)) ? document.activeElement : null, place = was?.type === 'text' ? [was.selectionStart, was.selectionEnd] : null;
+    const tops = new Map([...rows.querySelectorAll('[data-scroll]')].map((e) => [e.dataset.scroll, e.scrollTop]));
+    focus ??= was?.dataset.fk ?? null;
+    fromFiles.hidden = !isFound(draft);
+    drawAdds();
+    rows.replaceChildren(...draft.team.flatMap((m) => {
       const face = h('div', { cls: 'cb-face', attrs: { 'aria-hidden': 'true' } });
       const f = mountFace(face, FACE[m.base] ?? 'minimal'); f.set('idle'); faces.push(f);
       const isLead = m.id === draft.lead;
-      const role = h('input', { cls: 'cb-new-role', attrs: { type: 'text', autocomplete: 'off', placeholder: tn('role'), 'aria-label': tn('roleOf', { name: shown(m) }), value: m.role }, on: { input: (e) => { m.role = e.target.value; changed('team'); } } });
-      const lead = button(tn(isLead ? 'lead' : 'makeLead'), () => { draft.lead = m.id; drawTeam(`lead-${m.id}`); changed('team'); }, { cls: isLead ? 'is-on' : '', key: `lead-${m.id}`, attrs: { 'aria-pressed': String(isLead), 'aria-label': tn('makeLeadOf', { name: shown(m) }) } });
+      const role = h('input', { cls: 'cb-new-role', attrs: { type: 'text', autocomplete: 'off', placeholder: tn('role'), 'aria-label': tn('roleOf', { name: shown(m) }), value: m.role }, dataset: { fk: `role-${m.id}` }, on: { input: (e) => { m.role = e.target.value; mine(); } } });
+      const lead = button(tn(isLead ? 'lead' : 'makeLead'), () => { draft.lead = m.id; drawTeam(`lead-${m.id}`); mine(); }, { cls: isLead ? 'is-on' : '', key: `lead-${m.id}`, attrs: { 'aria-pressed': String(isLead), 'aria-label': tn('makeLeadOf', { name: shown(m) }) } });
       const drop = button('', () => { removeMember(draft, m.id); drawTeam(`lead-${draft.lead}`); changed('team'); }, { ic: 'cross', cls: 'cb-iconbtn', attrs: { 'aria-label': tn('remove', { name: shown(m) }), disabled: draft.team.length < 2 } });
-      const who = m.custom ? h('input', { cls: 'cb-new-name', attrs: { type: 'text', autocomplete: 'off', maxlength: 40, placeholder: tn('aiName'), 'aria-label': tn('aiName'), value: m.name }, dataset: { field: `ai-${m.id}` },
-        on: { input: (e) => {
-          m.name = e.target.value; changed(`ai-${m.id}`);
+      const who = m.custom ? h('input', { cls: 'cb-new-name', attrs: { type: 'text', autocomplete: 'off', maxlength: 40, placeholder: tn('aiName'), 'aria-label': tn('aiName'), value: m.name }, dataset: { field: `ai-${m.id}`, fk: `name-${m.id}` },
+        on: { change: () => drawTeam(), input: (e) => {
+          m.name = e.target.value; draft.mine = true; changed(`ai-${m.id}`);
           role.setAttribute('aria-label', tn('roleOf', { name: shown(m) })); lead.setAttribute('aria-label', tn('makeLeadOf', { name: shown(m) })); drop.setAttribute('aria-label', tn('remove', { name: shown(m) }));
         } } }) : h('b', { text: m.name });
-      return h('div', { cls: 'cb-new-ai' }, face, who, role, lead, drop);
+      return [h('div', { cls: 'cb-new-ai' }, face, who, role, lead, drop), agentsUnder(m)].filter(Boolean);
     }));
-    if (focus) rows.querySelector(`[data-fk="${focus}"]`)?.focus();
+    for (const e of rows.querySelectorAll('[data-scroll]')) e.scrollTop = tops.get(e.dataset.scroll) ?? 0;
+    const now = focus && [...form.querySelectorAll('[data-fk]')].find((e) => e.dataset.fk === focus);
+    if (!now) return;
+    now.focus();
+    if (place && now.type === 'text') now.setSelectionRange(...place);
   }
 
   // ---- level
@@ -244,6 +347,7 @@ export function openStart({ host, t, api, draft, config = null, opener, onCreate
       // A folder typed just before: what it has is known first.
       look();
       await looking;
+      await seeking;
       if (!d.isConnected) return;
       const [bad] = problems(draft);
       if (bad) { go.disabled = false; fail(tn(bad.key), fieldOf(bad.field)); return; }
@@ -265,19 +369,21 @@ export function openStart({ host, t, api, draft, config = null, opener, onCreate
   const form = h('div', { cls: 'cb-new-form' },
     field('name', name), projects.length ? h('datalist', { attrs: { id: ids('projects') } }, projects.map((p) => h('option', { attrs: { value: p.label } }))) : null,
     h('div', { cls: 'cb-new-path' }, field('path', path), pick), secret, oldSaid, old, field('what', what),
-    h('fieldset', { cls: 'cb-new-set' }, h('legend', { text: tn('team') }), h('p', { cls: 'cb-hint', text: tn('teamHint') }), rows, adds),
+    h('fieldset', { cls: 'cb-new-set' }, h('legend', { text: tn('team') }), h('p', { cls: 'cb-hint', text: tn('teamHint') }), fromFiles, rows, adds, h('div', { cls: 'cb-btnrow' }, addAgents), agentDirs, crewSaid),
     h('fieldset', { cls: 'cb-new-set' }, h('legend', { text: tn('level') }), h('div', { cls: 'cb-new-lvs' }, LEVELS.map((l) => levels[l].el)), why),
     h('details', { attrs: { open: !!(draft.notes || draft.limits || draft.checks) } }, h('summary', { text: tn('more') }), field('notes', notes), field('limits', limits), field('checks', checks)));
   const d = h('dialog', { cls: 'cb-dialog cb-new', attrs: { 'aria-labelledby': ids('title') }, on: { close: () => { for (const f of faces) f.dispose(); d.remove(); onClose(); if (!done) opener?.focus?.(); } } },
     h('header', {}, h('h2', { text: draft.edit ? tn('titleEdit', { id: draft.edit.id }) : tn('title'), attrs: { id: ids('title') } }), button('', () => d.close(), { ic: 'cross', cls: 'cb-iconbtn', attrs: { 'aria-label': t('coord.close') } })),
     h('p', { cls: 'cb-hint cb-new-intro', text: tn('intro') }), form,
     h('footer', {}, error, said, button(tn('cancel'), () => d.close()),
-      draft.edit ? null : button(tn('reset'), () => { Object.assign(draft, newDraft()); given = null; lookedAt = ''; turn++; unfolded = false; secret.replaceChildren(); say(x('first')); fill(); name.focus(); }), go));
+      draft.edit ? null : button(tn('reset'), () => { Object.assign(draft, newDraft()); given = null; lookedAt = ''; turn++; crewTurn++; sought = null; unfolded = false; unfoldedFor.clear(); sayCrew(''); secret.replaceChildren(); say(x('first')); fill(); name.focus(); }), go));
   host.append(d);
   say(cleanPath(draft.path) ? '' : x('first'));
   fill();
   d.showModal();
   look();
+  // A form that was kept: its agents may have changed since.
+  if (draft.seen) seek();
   name.focus();
   return d;
 }

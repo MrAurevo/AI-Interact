@@ -1,7 +1,8 @@
 //! Looks at one folder the user names, for what is already there to make several AIs work together: so that the page can offer to
 //! go on with it instead of starting again (`ui/coordination/existing.js`). One look on the user's action, never in the background;
 //! nothing is written, and nothing is kept. No link is followed, the forbidden folders stay out, and only the follow-up documents are
-//! opened: the rule files (CLAUDE.md, AGENTS.md...) and the other texts are named, so that the user can choose among them. What the names mean is in `memcore_core::coord::existing`.
+//! opened here; the other texts are named, so that the user can choose among them. What the names mean is in
+//! `memcore_core::coord::existing`. The team already there, its agents and the rule files that speak of them: `coord_crew.rs`.
 use super::folders::{plain_dir, FOLDER};
 use super::*;
 use memcore_core::coord::existing;
@@ -17,7 +18,7 @@ const MAX_TEXTS: usize = 40;
 const LOOK_TIME: Duration = Duration::from_secs(5);
 
 /// A name under a folder, as this system writes it.
-fn under(folder: &str, name: &str) -> String {
+pub(super) fn under(folder: &str, name: &str) -> String {
     format!("{folder}{MAIN_SEPARATOR_STR}{name}")
 }
 
@@ -72,6 +73,10 @@ pub struct Seen {
     pub closed: usize,
     /// The folders right inside that have a coordination folder of their own.
     pub projects: Vec<String>,
+    /// The AIs and the agents already there.
+    pub crew: memcore_core::coord::crew::Crew,
+    /// Nothing is in it yet, but what tools hide (`.git`): a new project.
+    pub blank: bool,
     /// There was more than what is looked at.
     pub more: bool,
 }
@@ -116,6 +121,16 @@ fn names(dir: &Path, more: &mut bool) -> Names {
     Names { files, dirs, texts }
 }
 
+/// Nothing was put in this folder yet. A folder that cannot be read is not said to be empty.
+fn is_blank(dir: &Path) -> bool {
+    fs::read_dir(dir).is_ok_and(|list| {
+        list.flatten().all(|e| {
+            let n = e.file_name().to_string_lossy().to_lowercase();
+            n.starts_with('.') || ["desktop.ini", "thumbs.db"].contains(&n.as_str())
+        })
+    })
+}
+
 fn seen_mission(sub: &str, c: Coordination, shared: bool) -> MissionSeen {
     let members = c.members.into_iter().map(|m| MemberSeen { name: m.name, role: m.role, lead: m.lead }).collect();
     MissionSeen { sub: sub.to_string(), id: c.id, title: c.title, state: c.state, level: c.level, members, updated_ms: c.updated_ms, shared }
@@ -158,10 +173,15 @@ fn missions(dir: &Path, sub: &str, files: &[String], s: &Settings, pr: &Privacy,
     out
 }
 
-/// `denied`: forbidden folders typed in the form and not saved yet; those of the settings always count.
-pub fn look_at(s: &Settings, denied: &[String], path: &str, now: i64) -> Result<Seen, &'static str> {
+/// The forbidden folders: those of the settings always count, with the ones typed in the form and not saved yet.
+pub(super) fn forbidden(s: &Settings, typed: &[String]) -> Vec<Vec<String>> {
+    denied_comps(&s.denied).into_iter().chain(denied_comps(&typed.iter().filter(|d| is_full_path(d)).cloned().collect::<Vec<_>>())).collect()
+}
+
+/// `denied`: forbidden folders typed in the form and not saved yet. `home`: where the agents of every project are.
+pub fn look_at(s: &Settings, denied: &[String], path: &str, home: Option<&Path>, now: i64) -> Result<Seen, &'static str> {
     let base = resolve_dir(path).map_err(|e| if e == DirErr::Missing { "missing" } else { "refused" })?;
-    let out: Vec<Vec<String>> = denied_comps(&s.denied).into_iter().chain(denied_comps(&denied.iter().filter(|d| is_full_path(d)).cloned().collect::<Vec<_>>())).collect();
+    let out = forbidden(s, denied);
     // Around a forbidden folder is fine (it is stepped over); inside one is not.
     if in_denied(&comps(&base), &out) {
         return Err("refused");
@@ -239,7 +259,8 @@ pub fn look_at(s: &Settings, denied: &[String], path: &str, now: i64) -> Result<
     all.sort_by_key(|m| std::cmp::Reverse(m.updated_ms.unwrap_or(0)));
     more |= all.len() > MAX_OPEN;
     all.truncate(MAX_OPEN);
-    Ok(Seen { folder: base.to_string_lossy().into_owned(), rules, places, texts, missions: all, closed, projects, more })
+    let crew = super::crew::crew_of(Some(&base), &Default::default(), home, &out, &pr);
+    Ok(Seen { folder: base.to_string_lossy().into_owned(), rules, places, texts, missions: all, closed, projects, crew, blank: is_blank(&base), more })
 }
 
 /// What the folder named by the user already has to coordinate several AIs.
@@ -248,7 +269,7 @@ pub async fn look_for_coordination(coord: tauri::State<'_, Coord>, path: String,
     let c = coord.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let s = c.0.st().settings.clone();
-        look_at(&s, &denied.unwrap_or_default(), &path, now_ms())
+        look_at(&s, &denied.unwrap_or_default(), &path, super::crew::home().as_deref(), now_ms())
     })
     .await
     .map_err(|_| "busy".to_string())?

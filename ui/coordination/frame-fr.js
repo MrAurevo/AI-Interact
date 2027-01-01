@@ -58,12 +58,12 @@ const FRAME_FR = {
   ],
 };
 
-// The first message for the lead AI ("Start a coordination", start.js). It has to be enough for an AI that knows neither this
+// The first message for the orchestrator ("Start a coordination", start.js). It has to be enough for an AI that knows neither this
 // app nor the owner's habits: it is the only long message of a coordination, the next ones are one sentence and a path.
 const START_FR = {
   colon: ' : ',
-  todo: '[à compléter]', lead: 'pilote', and: 'et', free: 'rôle à définir par le pilote', other: 'Autre IA', ai: 'IA', id: '[identifiant]',
-  you: (name) => `Tu es ${name}, pilote de cette mission.`,
+  todo: '[à compléter]', lead: 'orchestrateur', and: 'et', free: 'rôle à définir par l’orchestrateur', other: 'Autre IA', ai: 'IA', id: '[identifiant]',
+  you: (name) => `Tu es ${name}, orchestrateur de cette mission.`,
   withWhom: (names) => `Tu travailles en collaboration avec ${names}. Prépare la coordination locale, répartis les responsabilités et termine par un message court pour chaque participant, avant toute modification du projet.`,
   project: 'PROJET', request: 'DEMANDE DU PROPRIÉTAIRE', team: 'ÉQUIPE', level: 'NIVEAU', notes: 'CONSIGNES PARTICULIÈRES', limits: 'CONTRAINTES', checks: 'VÉRIFICATIONS ATTENDUES',
   levels: {
@@ -75,7 +75,7 @@ const START_FR = {
   mission: 'demande, équipe, règles, tableau des lots, fichiers réservés, puis une partie par IA (ses consignes, puis son compte rendu) et le bilan à la fin',
   shared: 'demande, équipe, règles, tableau des lots, fichiers réservés, consignes de chaque IA, puis bilan à la fin',
   rules: 'demande, équipe, limites, décisions réservées au propriétaire, vérifications attendues',
-  tasks: 'tableau des lots', locks: 'fichiers réservés à chaque IA, tenu par le pilote : { "mode": "manual", "Nom de l’IA": ["chemin/fichier"] }', report: 'bilan final',
+  tasks: 'tableau des lots', locks: 'fichiers réservés à chaque IA, tenu par l’orchestrateur : { "mode": "manual", "Nom de l’IA": ["chemin/fichier"] }', report: 'bilan final',
   brief: (n) => `consignes complètes de ${n}`, back: (n) => `compte rendu, écrit par ${n}`,
   extra: 'Si utile : ARCHITECTURE.md, DECISIONS.md, RISQUES.md, INTEGRATION.md, TESTS.md, REPRISE.md',
   before: 'AVANT TOUTE MODIFICATION',
@@ -89,9 +89,9 @@ const START_FR = {
     `Écris cette ligne en tête du tableau des lots${a.central ? `, et aussi à la fin de ${a.central}` : ''}, puis tiens son état et sa date à jour :\n   ${START_FR.mark(a)}\n   ${START_FR.states}`,
     'Découpe le travail en lots, dans un tableau avec ces colonnes : Lot, Responsable, Résultat, Fichiers, Dépend de, Contrôle, État. Sépare ce qui peut avancer en parallèle de ce qui doit attendre. Respecte les rôles imposés dans ÉQUIPE.',
     a.level === 'advanced'
-      ? 'Écris le document de chaque partenaire. Une nouvelle conversation doit pouvoir travailler avec ce seul document : projet et chemin, pilote, objectif, travail demandé, fichiers permis et interdits, dépendances, contraintes, contrôles, critères de réussite, chemin du compte rendu.'
-      : `Écris MISSION.md pour qu’une nouvelle conversation puisse travailler avec lui seul : projet et chemin, pilote, objectif, contraintes, règles de PENDANT LE TRAVAIL et de SÉCURITÉ, puis une partie au nom de chaque IA avec le travail demandé, les fichiers permis et interdits, les contrôles et les critères de réussite${a.level === 'standard' ? ', et le chemin de son compte rendu' : ''}.`,
-    a.level === 'simple' ? 'Termine ta réponse par un bloc à copier par partenaire :' : 'Vérifie que chaque document à lire existe (les comptes rendus seront créés par les partenaires), puis termine ta réponse par un bloc à copier par partenaire :',
+      ? a.alone ? START_FR.crew.tasks : 'Écris le document de chaque partenaire. Une nouvelle conversation doit pouvoir travailler avec ce seul document : projet et chemin, orchestrateur, objectif, travail demandé, fichiers permis et interdits, dépendances, contraintes, contrôles, critères de réussite, chemin du compte rendu.'
+      : `Écris MISSION.md pour qu’une nouvelle conversation puisse travailler avec lui seul : projet et chemin, orchestrateur, objectif, contraintes, règles de PENDANT LE TRAVAIL et de SÉCURITÉ, puis une partie au nom de chaque ${a.alone ? 'agent qui a du travail' : 'IA'} avec le travail demandé, les fichiers permis et interdits, les contrôles et les critères de réussite${a.level === 'standard' && !a.alone ? ', et le chemin de son compte rendu' : ''}.`,
+    a.alone ? START_FR.crew.last : a.level === 'simple' ? 'Termine ta réponse par un bloc à copier par partenaire :' : 'Vérifie que chaque document à lire existe (les comptes rendus seront créés par les partenaires), puis termine ta réponse par un bloc à copier par partenaire :',
   ],
   // The owner works with files of their own: they are the whole coordination, in the form they have.
   mine: {
@@ -107,13 +107,20 @@ const START_FR = {
       `Cette mission s’appelle ${a.id}. Ajoute une section dont le titre contient ${a.id}, et notes-y la demande, l’équipe, les fichiers réservés et les règles de PENDANT LE TRAVAIL et de SÉCURITÉ. Ce que ${a.many ? 'ces fichiers disent' : 'ce fichier dit'} déjà ailleurs n’est pas répété.${a.whole ? ` Dans un dossier, sers-toi des fichiers qui jouent déjà ce rôle. Chaque fichier utilisé pour cette mission porte ${a.id} dans un titre : AI-Interact le reconnaît ainsi.` : ''}`,
       `Note dans cette section chaque tâche de la mission, avec le nom de son IA et son état, sous la forme déjà utilisée (tableau, cases à cocher, listes « À faire » et « Fait »). Recopies-y celles d’une ancienne liste qui restent à faire pour cette demande ; n’ajoute rien à cette ancienne liste, la progression serait fausse. S’il n’y a pas encore de liste de tâches, par exemple :\n   | Tâche | IA | État |\n   |---|---|---|\n   | [tâche] | ${a.partner} | À faire |\n   AI-Interact calcule la progression avec cette liste. États compris : à faire, en cours, bloqué, en relecture, terminé.`,
       ...(a.md ? [`Dans un fichier .md, ajoute juste sous le titre de la mission cette ligne, invisible à l’affichage : elle dit à AI-Interact où en est la mission. Tiens son état et sa date à jour.\n   ${START_FR.mark(a)}\n   États admis : ready, in_progress, blocked, waiting_review, waiting_approval, completed, cancelled.`] : []),
-      `Écris les consignes de chaque IA pour qu’une nouvelle conversation puisse travailler avec ${a.many ? 'ces fichiers seuls' : 'ce fichier seul'} : travail demandé, fichiers du projet permis et interdits, contrôles, critères de réussite, et où noter ses résultats.`,
-      'Termine ta réponse par un bloc à copier par partenaire :',
+      `Écris les consignes de chaque ${a.alone ? 'agent qui a du travail' : 'IA'} pour qu’une nouvelle conversation puisse travailler avec ${a.many ? 'ces fichiers seuls' : 'ce fichier seul'} : travail demandé, fichiers du projet permis et interdits, contrôles, critères de réussite, et où noter ses résultats.`,
+      a.alone ? START_FR.crew.last : 'Termine ta réponse par un bloc à copier par partenaire :',
     ],
   },
   // A project that already has files for several AIs: the owner chose to go on with a mission, or to start from these files.
   again: {
     title: 'CE QUI EXISTE DÉJÀ', docs: 'Documents de suivi :', rules: 'Règles que les IA lisent déjà. Applique-les, ne les modifie pas :', several: 'plusieurs IA',
+    // What the app saw in the folder: an organisation that is there is kept, and only what is missing is made.
+    parts: { team: 'une équipe', rules: 'des règles pour les IA', follow: 'un suivi du travail' },
+    state: (a) => (a.blank ? ['Ce dossier est vide : c’est un nouveau projet, et toute son organisation est à créer, comme indiqué plus bas.']
+      : a.follow ? [`AI-Interact a trouvé ${a.found}. Garde tout cela tel quel. Pour cette demande, le propriétaire veut de nouveaux documents, à côté de ceux du suivi déjà là.`]
+        : [a.found ? `Une partie de l’organisation existe déjà : ${a.found}. Garde-la telle quelle. Seul le suivi du travail manque : c’est ce que tu crées, comme indiqué plus bas.`
+          : 'AI-Interact n’a trouvé aucune organisation pour plusieurs IA dans ce dossier : ni équipe, ni règles, ni suivi du travail. Elle est à créer, comme indiqué plus bas.',
+        'L’app ne regarde que les endroits habituels. Avant de créer un document, vérifie toi-même dans le projet qu’un suivi n’existe pas déjà sous un autre nom. Si tu en trouves un, dis-le au propriétaire et attends sa réponse : il peut le choisir dans AI-Interact.']),
     keep: 'Garde les documents de cette mission et leur organisation. N’en ajoute un que s’il manque quelque chose d’indispensable.',
     only: 'Garde les documents de cette mission et leur organisation. N’en crée aucun autre : ce qui manque s’écrit dans l’un d’eux.',
     request: (id) => `Reprends la mission${id ? ` ${id}` : ''} là où elle s’est arrêtée.`,
@@ -124,9 +131,28 @@ const START_FR = {
       'Si ce dossier est dans un dépôt Git, contrôle avec « git check-ignore » qu’il reste en dehors. Si ce n’est pas le cas, préviens le propriétaire avant d’y écrire.',
       `Retrouve la ligne de la mission (<!-- mission id="…" … -->)${a.central ? `, aussi dans ${a.central},` : ''} et mets à jour son état et sa date. S’il n’y en a pas, ajoute-la en tête du tableau des lots :\n   ${START_FR.mark(a)}\n   ${START_FR.states}`,
       'Dis au propriétaire, en quelques lignes, ce qui est terminé, ce qui reste et ce qui bloque. Si ÉQUIPE n’est pas l’équipe des documents, c’est ÉQUIPE qui compte : répartis de nouveau seulement ce qui reste, et ne retire pas son travail à une IA encore dessus sans l’accord du propriétaire.',
-      'Mets à jour les consignes de chaque partenaire. Une nouvelle conversation doit pouvoir travailler avec le document cité dans son bloc : objectif, travail demandé, fichiers permis et interdits, contrôles, critères de réussite, et où noter ses résultats.',
-      'Vérifie que chaque document à lire existe, puis termine ta réponse par un bloc à copier par partenaire :',
+      ...(a.alone ? [START_FR.crew.last] : ['Mets à jour les consignes de chaque partenaire. Une nouvelle conversation doit pouvoir travailler avec le document cité dans son bloc : objectif, travail demandé, fichiers permis et interdits, contrôles, critères de réussite, et où noter ses résultats.',
+      'Vérifie que chaque document à lire existe, puis termine ta réponse par un bloc à copier par partenaire :']),
     ],
+  },
+  // The agents an AI already has, in files of the owner: they are used as they are, and the AI they belong to gives them work itself.
+  crew: {
+    title: 'TRAVAIL AVEC LES AGENTS', has: (n) => (n > 1 ? 'Ses agents, déjà décrits dans les fichiers indiqués :' : 'Son agent, déjà décrit dans le fichier indiqué :'), more: (n) => `${n} autres`,
+    // `role`: the agents of the one that leads that describe its own part; `partners`: another AI has agents too.
+    lines: (a) => [
+      'Ces agents existent déjà : sers-toi d’eux, par leur nom et avec leurs consignes. N’en crée pas d’autres et ne modifie pas leurs fichiers.',
+      'Chaque IA fait travailler ses propres agents. Si ton outil sait les lancer, lance-les. Sinon, lis le fichier de chacun et joue son rôle, un agent après l’autre.',
+      ...(a.role ? [`${a.role} : c’est ton propre rôle d’orchestrateur. Suis ces consignes toi-même, sans lancer un deuxième orchestrateur.`] : []),
+      'Confie chaque tâche à l’agent dont c’est le rôle. Un agent qui n’a rien à faire pour cette demande reste de côté.',
+      'Un agent ne voit pas cette conversation : donne-lui le but, les fichiers permis et interdits, les contrôles attendus, et demande-lui un compte rendu court.',
+      `Dans le tableau des tâches, écris qui fait quoi sous cette forme : ${a.example}. AI-Interact montre ainsi où en est chaque agent. Les agents ne modifient pas les documents communs : l’IA qui les fait travailler y note leurs résultats.`,
+      ...(a.partners ? ['Une autre IA a aussi ses agents : recopie leur liste et ces règles dans ses consignes.'] : []),
+    ],
+    mission: 'demande, équipe, règles, tableau des lots, fichiers réservés, puis une partie par agent (ses consignes, puis ses résultats) et le bilan à la fin',
+    tasks: 'Écris dans TASKS.md, pour chaque tâche, de quoi la confier à un agent ou la reprendre dans une nouvelle conversation : objectif, travail demandé, fichiers permis et interdits, dépendances, contrôles, critères de réussite.',
+    last: 'Aucune autre IA ne participe : il n’y a aucun message à copier. Dis au propriétaire, en quelques lignes, quel agent fait quoi, puis mets-les au travail.',
+    alone: (names) => `Tu travailles avec tes agents : ${names}. Prépare la coordination locale, répartis les responsabilités avant toute modification du projet, puis fais-les travailler toi-même.`,
+    yours: (names) => `Tes agents : ${names}. Fais-les travailler toi-même : le propriétaire n’a rien à leur transmettre.`,
   },
   short: 'Mission attribuée. Lis et applique les consignes de :',
   // When several AIs share a document, each one has to know its part.
@@ -136,9 +162,10 @@ const START_FR = {
     own: 'Chaque partenaire note sa prise en charge, puis ses résultats, dans son compte rendu : travail fait, fichiers modifiés, contrôles réellement effectués, limites, reste à faire, blocages, fichiers libérés, date.',
     shared: 'Plusieurs IA écrivent dans le même document : relis-le juste avant d’y écrire, ne change que ta partie et l’état de tes propres tâches, et n’efface rien de ce que les autres ont écrit. Chaque IA y note sa prise en charge, puis ses résultats : travail fait, fichiers modifiés, contrôles réellement effectués, limites, reste à faire, blocages, date.',
     either: 'Chaque partenaire note sa prise en charge, puis ses résultats, dans son compte rendu s’il en a un, sinon dans sa partie du document commun, relu juste avant d’y écrire : travail fait, fichiers modifiés, contrôles réellement effectués, limites, reste à faire, blocages, date.',
+    alone: 'Chaque agent te rend compte, et tu notes toi-même ses résultats dans les documents de la mission : travail fait, fichiers modifiés, contrôles réellement effectués, limites, reste à faire, blocages, date.',
   },
   duringLines: [
-    'Tout le monde travaille dans le même dossier. Un seul responsable d’écriture par fichier du projet à la fois ; le pilote tient les documents communs à jour.',
+    'Tout le monde travaille dans le même dossier. Un seul responsable d’écriture par fichier du projet à la fois ; l’orchestrateur tient les documents communs à jour.',
     'Les messages entre IA tiennent en une phrase et un chemin : « Travail terminé. Lis : », « Avancement disponible. Lis : », « Mission bloquée. Lis : », « Décision nécessaire. Lis : », « Corrections demandées. Relis : », « Travail validé. Lis : ». Le propriétaire les transmet lui-même.',
     'Lis les comptes rendus, contrôle les résultats, mets les états à jour et organise les corrections. Compte les lots terminés : n’invente jamais un pourcentage.',
     'Si une IA n’a pas accès au disque, prépare un document complet que le propriétaire pourra lui joindre, et signale les informations sensibles.',
@@ -194,11 +221,11 @@ const OUTSIDE_FR = {
 /** The takeover document (resume.js). It says where each fact comes from, and what is not known. */
 const RESUME_FR = {
   colon: ' : ', semi: ' ; ',
-  title: 'Reprise', titleFor: (to, from) => `Reprise par ${to}, remplacement de ${from}`, noId: 'Mission sans identifiant', other: 'une autre IA', owner: 'le propriétaire', theLead: 'le pilote',
+  title: 'Reprise', titleFor: (to, from) => `Reprise par ${to}, remplacement de ${from}`, noId: 'Mission sans identifiant', other: 'une autre IA', owner: 'le propriétaire', theLead: 'l’orchestrateur',
   intro: 'Tu reprends une coordination interrompue. Ce document suffit pour commencer sans l’ancienne conversation.',
-  introFor: (to, from, lead) => `Tu es ${to}. Tu remplaces ${from}${lead ? ' comme pilote de toute la mission' : ' pour les tâches ci-dessous'}. Ce document suffit pour commencer sans l’ancienne conversation.`,
+  introFor: (to, from, lead) => `Tu es ${to}. Tu remplaces ${from}${lead ? ' comme orchestrateur de toute la mission' : ' pour les tâches ci-dessous'}. Ce document suffit pour commencer sans l’ancienne conversation.`,
   madeBy: (at) => `Écrit par AI-Interact le ${at}, d’après les documents de la mission. Ce sont des déclarations, pas des vérifications : contrôle l’état réel des fichiers avant de continuer.`,
-  goal: 'Objectif', goalIn: (n) => `Demande complète et limites : ${n}`, place: 'Projet et dossier de la mission', lead: 'Pilote', level: 'Niveau', state: 'État actuel', last: 'Dernière action connue',
+  goal: 'Objectif', goalIn: (n) => `Demande complète et limites : ${n}`, place: 'Projet et dossier de la mission', lead: 'Orchestrateur', level: 'Niveau', state: 'État actuel', last: 'Dernière action connue',
   unknown: 'non précisé dans les documents', count: (n, all) => `${n} tâche${n > 1 ? 's terminées' : ' terminée'} sur ${all}`, noCount: 'progression inconnue', noticed: ' (remarqué par l’application)', fileChanged: (n) => `${n} modifié`, mission: 'Mission',
   ended: 'Terminé, à ne pas refaire', left: 'Reste à faire', none: 'Rien', noTable: 'Aucun tableau de tâches lisible : voir les documents ci-dessous.', noneSaid: 'Rien de déclaré',
   lot: 'Tâche', nobody: 'personne', files: 'fichiers', after: 'après', check: 'contrôle', except: 'sauf', unclear: 'réservation à vérifier',
@@ -217,7 +244,7 @@ const RESUME_FR = {
   notes: (owner) => `Précisions de ${owner}`, next: 'Prochaines étapes', read: 'Documents indispensables', commonRules: (p) => `${p} (règles communes, si tu peux le lire)`,
   stepsResume: ['Lis les documents indispensables, puis vérifie l’état réel des fichiers du projet.', 'Ne relance aucune tâche terminée. Signale tout écart entre les documents et les fichiers.', 'Mets la ligne de mission et les tâches à jour, puis continue par la première tâche possible.', 'Termine par un message d’une phrase et d’un chemin pour chaque IA qui doit agir.'],
   stepsTakeover: (from, lead) => [`Lis les documents indispensables, puis vérifie l’état réel des fichiers laissés par ${from}.`, 'Note l’heure de ta prise en charge dans ton compte rendu avant toute modification.', `Continue seulement les tâches restantes. ${lead} met à jour le tableau des tâches et les réservations : ne les modifie pas.`, 'Tiens ton compte rendu à jour, puis termine par le message court destiné au pilote.'],
-  stepsLead: (from) => ['Lis les documents indispensables, puis vérifie l’état réel des fichiers du projet.', `Remplace ${from} par ton nom comme pilote, dans la ligne de mission locale et dans le suivi central.`, 'Garde les tâches, les décisions et les participants. Ne relance rien de terminé.', 'Dis en une phrase et un chemin, pour chaque participant, ce qui change pour lui.'],
+  stepsLead: (from) => ['Lis les documents indispensables, puis vérifie l’état réel des fichiers du projet.', `Remplace ${from} par ton nom comme orchestrateur, dans la ligne de mission locale et dans le suivi central.`, 'Garde les tâches, les décisions et les participants. Ne relance rien de terminé.', 'Dis en une phrase et un chemin, pour chaque participant, ce qui change pour lui.'],
   back: (p, id, ai) => `Écris ton compte rendu dans :\n${p}\nPremière ligne après le titre :\n<!-- report mission="${id}" agent="${ai}" status="in_progress" step="accepted" rev="1" updated="[date avec fuseau]" -->`,
   backAgain: (p) => `Complète ton compte rendu existant, sans l’effacer, et augmente sa révision :\n${p}`,
   levels: { simple: 'simple', standard: 'standard', advanced: 'avancé' },

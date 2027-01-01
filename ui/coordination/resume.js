@@ -3,7 +3,7 @@
 // from; what they do not say is written as unknown. It is in the language of the app (frame-en.js, frame-fr.js).
 import { frameOf } from './frame-en.js';
 import { alertsOf } from './alerts-model.js';
-import { LEVELS, commonDocs, commonPaths, historyOf, join, kindOf, pathIn, presenceOf } from './board-model.js';
+import { LEVELS, commonDocs, commonPaths, doersOf, historyOf, join, kindOf, pathIn, presenceOf } from './board-model.js';
 import { fileName } from './start.js';
 
 const ENDED = new Set(['validated', 'closed', 'cancelled']);
@@ -60,10 +60,9 @@ export function resumeName(draft, card, now = Date.now(), taken = false) {
 }
 
 const bullets = (list, none) => (list.length ? list.map((x) => `- ${x}`) : [`- ${none}`]);
-const nameIn = (card, key) => card.members.find((m) => m.key === key)?.name ?? key;
 
 function lotLine(F, card, l) {
-  const more = [l.owners.length ? l.owners.map((k) => nameIn(card, k)).join(', ') : F.nobody, F.states[l.state] ?? F.states.unknown, l.files && `${F.files}${F.colon}${l.files}`, l.depends && `${F.after}${F.colon}${l.depends}`, l.check && `${F.check}${F.colon}${l.check}`];
+  const more = [doersOf(card, l) || F.nobody, F.states[l.state] ?? F.states.unknown, l.files && `${F.files}${F.colon}${l.files}`, l.depends && `${F.after}${F.colon}${l.depends}`, l.check && `${F.check}${F.colon}${l.check}`];
   return `${F.lot} ${l.id}${l.result ? `, ${l.result}` : ''} (${more.filter(Boolean).join(F.semi)})`;
 }
 /** The reader gives `codex` for a known AI: the document shows the name it has in the mission. */

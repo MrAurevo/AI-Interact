@@ -5,7 +5,7 @@
 //! folder at a time: see `own` below and `memcore_core::coord::own`.
 use super::folders::{listing, plain_dir, FileDto, FolderDto, Folders, OwnFiles, Spot, FOLDER};
 use super::*;
-use memcore_core::coord::made::{base_of, highest_in, id_for, split_id, Made, Mate, Store, MAX_DIRS, MAX_FILES, MAX_MADE};
+use memcore_core::coord::made::{base_of, highest_in, id_for, split_id, Helper, Made, Mate, Store, MAX_AGENTS, MAX_DIRS, MAX_FILES, MAX_MADE};
 use memcore_core::coord::{existing, folder, own};
 use serde::Deserialize;
 use std::collections::VecDeque;
@@ -59,6 +59,12 @@ pub struct Picked {
     /// The texts of a folder, as full paths.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
+}
+
+/// The agents of an AI, as the form gives them.
+fn helpers(list: &[Helper]) -> Vec<Helper> {
+    let short = |s: &str, n: usize| clip(s).chars().take(n).collect::<String>();
+    list.iter().map(|a| Helper { name: short(&a.name, 60), about: short(&a.about, 160) }).filter(|a| !a.name.is_empty()).take(MAX_AGENTS).collect()
 }
 
 pub(super) fn load(path: &Path) -> Store {
@@ -207,9 +213,10 @@ impl Shared {
     /// For the page: each with the project it belongs to now.
     pub(super) fn made_list(&self, s: &Settings) -> Vec<Made> {
         let pr = self.privacy(s);
+        let shown = |m: &Mate| Mate { agents: m.agents.iter().map(|a| Helper { name: pr.clean(&a.name), about: pr.clean(&a.about) }).collect(), ..m.clone() };
         let show = |m: &Made| {
             let p = project_for(m, &s.projects);
-            Made { project: p.map(|p| p.id.clone()), private: p.map_or(m.private, |p| p.private), title: pr.clean(&m.title), ..m.clone() }
+            Made { project: p.map(|p| p.id.clone()), private: p.map_or(m.private, |p| p.private), title: pr.clean(&m.title), members: m.members.iter().map(shown).collect(), ..m.clone() }
         };
         self.made().list.iter().map(show).collect()
     }
@@ -326,7 +333,7 @@ impl Coord {
             }
         }
         let title = clip(&ask.title).chars().take(200).collect::<String>();
-        let members: Vec<Mate> = ask.members.iter().take(MAX_MEMBERS).map(|m| Mate { name: clip(&m.name).chars().take(60).collect(), role: clip(&m.role).chars().take(120).collect(), lead: m.lead }).filter(|m| !m.name.is_empty()).collect();
+        let members: Vec<Mate> = ask.members.iter().take(MAX_MEMBERS).map(|m| Mate { name: clip(&m.name).chars().take(60).collect(), role: clip(&m.role).chars().take(120).collect(), lead: m.lead, agents: helpers(&m.agents) }).filter(|m| !m.name.is_empty()).collect();
         let again = ask.again.trim().to_string();
         let too_long = serde_json::to_string(&ask.draft).map_or(true, |t| t.len() > MAX_DRAFT);
         if files.len() > MAX_FILES || ask.dirs.len() > MAX_DIRS || title.is_empty() || members.is_empty() || too_long || (!again.is_empty() && !is_name(&again)) {
@@ -370,8 +377,7 @@ impl Coord {
         let folder = at.to_string_lossy().into_owned();
         let plain = |v: &[PathBuf]| -> Vec<String> { v.iter().map(|f| f.to_string_lossy().into_owned()).collect() };
         let (files, dirs, docs) = (plain(&files), plain(&dirs), texts_of(&texts));
-        let team = members.iter().map(|m| (m.name.clone(), None, m.lead)).collect();
-        let old = own::finished(&docs, &own::Own { id: &id, title: "", level: None, members: team, since: now, files_ms: None, old: &[] });
+        let old = own::finished(&docs, &own::Own { id: &id, title: "", level: None, members: &members, since: now, files_ms: None, old: &[] });
         // Asked twice for the same mission, or its form was changed: one tile, with the latest prompt.
         store.list.retain(|m| (ask.replaces.is_empty() || m.key != ask.replaces) && !(m.id.eq_ignore_ascii_case(&id) && components(&m.folder) == comps(&at)));
         while store.list.len() >= MAX_MADE {
@@ -539,11 +545,10 @@ impl Folders {
                     }
                 }
             }
-            let members = m.members.iter().map(|x| (x.name.clone(), Some(x.role.clone()).filter(|r| !r.is_empty()), x.lead)).collect();
             let level = ["simple", "standard", "advanced"].into_iter().find(|l| *l == m.level);
             // In a folder followed whole, another file that changes does not tell that this work began.
             let files_ms = files.iter().filter(|f| f.about != Some(false)).map(|f| f.ms).filter(|t| *t > 0 && *t <= now).max();
-            let what = own::Own { id: &m.id, title: &m.title, level, members, since: m.created_ms, files_ms, old: &m.old };
+            let what = own::Own { id: &m.id, title: &m.title, level, members: &m.members, since: m.created_ms, files_ms, old: &m.old };
             let info = own::parse(&docs, &what, &s.owner_name, pr, now);
             // Being written right now: the last good reading stays, and the next round looks again.
             let (sig, info) = match old {

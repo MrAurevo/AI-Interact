@@ -75,7 +75,7 @@ impl Coord {
             return Err("refused"); // the user's own files: nothing is written there, and nothing leaves
         }
         let (sig, _, more) = listing(&dir).ok_or("busy")?;
-        let known = look(&dir, sig, None, &settings, &self.0.privacy(&settings), now_ms());
+        let known = look(&dir, sig, None, &settings, &self.0.privacy(&settings), &[], now_ms());
         // A document being written, or a folder cut short: the state of the mission is not sure.
         if known.unsure() || more {
             return Err("busy");

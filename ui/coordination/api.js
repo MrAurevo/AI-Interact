@@ -9,6 +9,8 @@ export function createCoordinationApi(invoke) {
     // What the folder the user names already has to coordinate several AIs: one look, known names only. `denied`: forbidden folders typed
     // in the form and not saved yet.
     look: (path, denied = []) => invoke('look_for_coordination', { path, denied }),
+    /** The AIs and the agents already there, `also` = `{ files, dirs, agentDirs }`: what the owner added to the folder of the project. */
+    lookAgents: (path, also, denied = []) => invoke('look_for_agents', { path, also, denied }),
     // The button "Create": adds the project when it is new, gives the identifier and keeps the tile. Nothing is written in the project.
     create: (ask) => invoke('create_coordination', { ask }),
     forgetMade: (key) => invoke('forget_coordination', { key }),

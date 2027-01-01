@@ -1,9 +1,9 @@
 // The board: one card per coordination, its team, what the documents say of the progress, and the messages to copy. A coordination
-// created here has its card at once, with the whole message for the lead AI: that one is written from the form kept by the app.
+// created here has its card at once, with the whole message for the orchestrator: that one is written from the form kept by the app.
 // A message goes to the clipboard on the owner's click only, nothing is sent and no document is changed. Two windows act on the folder,
 // on the owner's click too (care-dialog.js): a new takeover document, and the Recycle Bin once the mission is closed.
 import { FACES, mountFace } from '../faces/catalog.js';
-import { FILTERS, LEVELS, STATES, TONE, aisOf, cardsOf, commonDocs, figures, historyOf, idOf, isDue, kindOf, messagesOf, outsideFor, pick, presenceOf, shielded } from './board-model.js';
+import { FILTERS, LEVELS, STATES, TONE, aisOf, cardsOf, commonDocs, doersOf, figures, historyOf, idOf, isDue, kindOf, messagesOf, outsideFor, pick, presenceOf, shielded } from './board-model.js';
 import { LISTS, alertsOf, cardOf, countAlerts, inList, sentenceOf } from './alerts-model.js';
 import { openDoc, openOutside } from './doc-dialog.js';
 import { openResume, openTidy } from './care-dialog.js';
@@ -15,6 +15,9 @@ import { visibleAlerts } from './model.js';
 const FACE = { claude: 'blob', codex: 'robot', gemini: 'ghost', muse: 'cat' };
 const TABS = ['messages', 'lots', 'docs', 'history', 'closing'];
 const PAGE = 30;                 // cards drawn at once: a long list stays quick
+const CREW = 12;                 // agents shown under an AI on a card, the others are counted
+/** A role that only says again that this AI is the orchestrator. */
+const SAYS_LEAD = /^(?:lead|pilote?|(?:orchestrat|coordinat)(?:or|eur|rice))$/i;
 const portraits = new Map();
 
 /** A still picture of a face: dozens of moving ones would keep the processor busy for nothing. */
@@ -98,6 +101,14 @@ export function createBoard(v) {
     if (!c.project) out.push(['', tb('untracked')]);
     return out.length ? h('span', { cls: 'cb-flags' }, out.map(([k, text]) => h('span', { cls: k ? `is-${k}` : '', text }))) : null;
   }
+  /** The agents of an AI, in short under its line: with what each one has done of its tasks, once the documents say it. */
+  function crew(c, m) {
+    const all = m.agents ?? [], busy = (a) => a.state !== 'none';
+    if (!all.length) return null;
+    const list = all.length > CREW ? [...all.filter(busy), ...all.filter((a) => !busy(a))].slice(0, CREW) : all;
+    return h('span', { cls: 'cb-crew' }, list.map((a) => h('span', { cls: `cb-hand${TONE[a.state] ? ` is-${TONE[a.state]}` : ''}`, attrs: { title: [busy(a) && c.state !== 'ready' ? tb(`st.${STATES.includes(a.state) ? a.state : 'unknown'}`) : null, a.about].filter(Boolean).join('\n') || null } }, a.name, a.total ? h('small', { text: ` ${a.done}/${a.total}` }) : null)),
+      all.length > list.length ? h('span', { cls: 'cb-hand is-more', text: tb('moreAgents', { n: all.length - list.length }), attrs: { title: all.filter((a) => !list.includes(a)).map((a) => a.name).join(', ') } }) : null);
+  }
   function card(c, on) {
     const pct = progressText(c), lots = c.progress?.total ? tb('lots', { n: c.progress.done, all: c.progress.total }) : null;
     return h('button', { cls: `cb-card${c.waits ? ' is-owner' : ''}${on ? ' is-selected' : ''}`, dataset: { fk: `card-${c.key}` },
@@ -105,8 +116,8 @@ export function createBoard(v) {
       h('span', { cls: 'cb-card-head' }, h('b', { text: nameOf(c) }), h('span', { cls: 'cb-muted cb-card-title', text: c.title ?? '' }), h('span', { cls: `cb-pct${c.progress ? '' : ' is-none'}`, text: pct })),
       c.progress ? h('span', { cls: 'cb-track' }, h('i', { attrs: { style: `width:${Math.max(0, Math.min(100, c.progress.percent))}%` } })) : null,
       h('span', { cls: 'cb-muted cb-card-sub' }, stateChip(c.state), h('span', { text: [c.level && tb(`lv.${c.level}`), idOf(c), lots].filter(Boolean).join(' · ') }), h('span', { dataset: c.state === 'ready' ? {} : { when: c.updatedMs ?? '' }, text: c.state === 'ready' ? tb('toGive', { name: leadOf(c) }) : when(c.updatedMs) })),
-      c.members.length ? h('span', { cls: 'cb-team' }, c.members.map((m) => h('span', { cls: 'cb-mate' }, portrait(m.name), h('b', { text: m.name }),
-        h('span', { cls: 'cb-muted', text: [m.lead && tb('lead'), m.role && !(m.lead && /^(lead|pilote?)$/i.test(m.role.trim())) ? m.role : null].filter(Boolean).join(', ') }), c.state === 'ready' ? null : stateChip(m.state)))) : null,
+      c.members.length ? h('span', { cls: 'cb-team' }, c.members.flatMap((m) => [h('span', { cls: 'cb-mate' }, portrait(m.name), h('b', { text: m.name }),
+        h('span', { cls: 'cb-muted', text: [m.lead && tb('lead'), m.role && !(m.lead && SAYS_LEAD.test(m.role.trim())) ? m.role : null].filter(Boolean).join(', ') }), c.state === 'ready' ? null : stateChip(m.state)), crew(c, m)])) : null,
       flags(c));
   }
   // ---- alerts
@@ -147,7 +158,7 @@ export function createBoard(v) {
   const leadOf = (c) => c.members.find((m) => m.lead)?.name ?? tb('theLead');
 
   // ---- a coordination created here
-  /** The whole message for the lead, and what can be done with the coordination. `due`: nothing says yet that it was given. */
+  /** The whole message for the orchestrator, and what can be done with the coordination. `due`: nothing says yet that it was given. */
   function start(c, due, hint = 'promptHint') {
     const { ownerName = '', root = '' } = v.snap().config ?? {}, text = promptOf(c.made, { ownerName, root, lang: v.lang() }), name = leadOf(c);
     return h('div', { cls: `cb-msg cb-prompt${due ? ' is-now' : ''}` },
@@ -186,7 +197,7 @@ export function createBoard(v) {
   function lots(c) {
     if (!c.lots.length) return [h('p', { cls: 'cb-hint', text: tb(c.state === 'ready' ? 'notYet' : c.own ? 'noLotsOwn' : 'noLots', { name: leadOf(c) }) })];
     return [c.progress?.weighted ? h('p', { cls: 'cb-hint', text: tb('weighted') }) : null, h('ul', { cls: 'cb-lots' }, c.lots.map((l) => h('li', {},
-      h('div', {}, h('code', { text: l.id }), h('b', { text: l.owners.map((k) => c.members.find((m) => m.key === k)?.name ?? k).join(', ') || tb('nobody') }), stateChip(l.state)),
+      h('div', {}, h('code', { text: l.id }), h('b', { text: doersOf(c, l) || tb('nobody') }), stateChip(l.state)),
       l.result ? h('span', { text: l.result }) : null, l.raw ? h('span', { cls: 'cb-muted', text: tb('written', { text: l.raw }) }) : null, l.depends ? h('span', { cls: 'cb-muted', text: tb('after', { list: l.depends }) }) : null,
       l.reported ? h('span', { cls: 'cb-muted', text: tb('reported') }) : null)))];
   }

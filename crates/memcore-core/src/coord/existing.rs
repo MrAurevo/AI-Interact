@@ -3,7 +3,7 @@
 use super::folder;
 
 /// A file or a folder an AI reads by itself, from the project folder, and the AI it is for ("" = several).
-/// They are named to the user, never opened.
+/// They are named to the user; the files are opened only to find the team they describe (`crew`).
 pub const RULES: [(&str, &str); 21] = [
     ("CLAUDE.md", "Claude"),
     (".claude/CLAUDE.md", "Claude"),

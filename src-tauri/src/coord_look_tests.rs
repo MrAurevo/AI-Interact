@@ -16,7 +16,7 @@ fn config(e: &Env) -> Settings {
     Settings { owner_name: "Aurore".into(), denied: vec![denied_dir(e).to_string_lossy().into_owned()], ..Settings::default() }
 }
 fn seen(e: &Env, dir: &Path) -> Seen {
-    look_at(&config(e), &[], &dir.to_string_lossy(), T0).unwrap()
+    look_at(&config(e), &[], &dir.to_string_lossy(), None, T0).unwrap()
 }
 fn ids(s: &Seen) -> Vec<&str> {
     s.missions.iter().map(|m| m.id.as_str()).collect()
@@ -31,7 +31,18 @@ fn an_ordinary_project_has_nothing_to_go_on_with() {
     }
     let s = seen(&e, &d);
     assert!(s.rules.is_empty() && s.places.is_empty() && s.missions.is_empty() && s.projects.is_empty());
-    assert!(!s.more && s.closed == 0);
+    assert!(!s.more && s.closed == 0 && !s.blank);
+}
+
+#[test]
+fn an_empty_folder_is_a_new_project() {
+    let e = env();
+    let d = e.tmp.path().join("Nouveau");
+    fs::create_dir_all(d.join(".git")).unwrap();
+    put(d.join("Desktop.ini"), "x");
+    assert!(seen(&e, &d).blank);
+    put(d.join("notes.txt"), "x");
+    assert!(!seen(&e, &d).blank);
 }
 
 #[test]
@@ -104,7 +115,7 @@ fn forbidden_folders_and_links_stay_out() {
     let secret = denied_dir(&e);
     put(secret.join("TASKS.md"), &mark("SEC-1", "in_progress", "x", 2));
     put(secret.join("AI-Coordination/TASKS.md"), &mark("SEC-2", "in_progress", "x", 2));
-    let at = |p: &Path, denied: &[String]| look_at(&config(&e), denied, &p.to_string_lossy(), T0);
+    let at = |p: &Path, denied: &[String]| look_at(&config(&e), denied, &p.to_string_lossy(), None, T0);
     assert_eq!(at(&secret, &[]).unwrap_err(), "refused");
     assert_eq!(at(&secret.join("AI-Coordination"), &[]).unwrap_err(), "refused");
     // Around it: it is stepped over, without a word.
@@ -127,7 +138,7 @@ fn forbidden_folders_and_links_stay_out() {
 #[test]
 fn what_is_not_a_folder_of_this_computer_is_refused() {
     let e = env();
-    let at = |p: &str| look_at(&config(&e), &[], p, T0).unwrap_err();
+    let at = |p: &str| look_at(&config(&e), &[], p, None, T0).unwrap_err();
     assert_eq!(at(&e.tmp.path().join("nowhere").to_string_lossy()), "missing");
     for p in ["", "relative", r"\\server\share"] {
         assert_eq!(at(p), "refused", "{p}");

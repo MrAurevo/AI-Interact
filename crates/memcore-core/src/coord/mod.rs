@@ -1,7 +1,9 @@
 //! Coordination view, pure part: reads the text of the coordination documents, the reservation file, git status
 //! output and the announced writes, and judges which changes need a look. No disk, no clock (time is a parameter).
+pub mod agents;
 pub mod alerts;
 pub mod changes;
+pub mod crew;
 pub mod docs;
 pub mod existing;
 pub mod folder;

@@ -45,7 +45,7 @@ test('the reservations of the mission itself count, and a doubt is told', () => 
 test('nothing is made up when the documents say nothing', () => {
   const s = snap(folder({ title: null, level: null, state: 'unknown', progress: null, members: [], lots: [], files: files('MISSION.md') }), { reservations: [] });
   const t = write({}, s);
-  assert.match(t, /Objectif : non précisé dans les documents/); assert.match(t, /Pilote : non précisé/); assert.match(t, /progression inconnue/); assert.match(t, /Aucun tableau de tâches lisible/);
+  assert.match(t, /Objectif : non précisé dans les documents/); assert.match(t, /Orchestrateur : non précisé/); assert.match(t, /progression inconnue/); assert.match(t, /Aucun tableau de tâches lisible/);
   assert.doesNotMatch(t, /%|undefined|null/);
   assert.deepEqual(levelsAbove(card(s)), []);
 });
@@ -64,7 +64,7 @@ test('replacing an AI: only its own work, its documents, and its reservations as
 
 test('replacing the lead: the whole mission, and its new lead by name', () => {
   const t = write({ from: 'CLAUDE', to: 'Codex', stopped: true });
-  assert.match(t, /comme pilote de toute la mission/); assert.match(t, /- Pilote : Codex\n/); assert.match(t, /Tâche 1/); assert.match(t, /Tâche 3/); assert.match(t, /suivi central/);
+  assert.match(t, /comme orchestrateur de toute la mission/); assert.match(t, /- Orchestrateur : Codex\n/); assert.match(t, /Tâche 1/); assert.match(t, /Tâche 3/); assert.match(t, /suivi central/);
   assert.doesNotMatch(t, /RETOUR-CODEX\.md/, 'a lead writes no report');
 });
 
@@ -149,8 +149,8 @@ test('English: the takeover document and its messages', () => {
   const t = en({}), r = en({ from: 'GEMINI', to: 'Muse', stopped: false, level: 'advanced' }), lead = en({ from: 'CLAUDE', to: 'Muse', stopped: true });
   assert.match(t, /^# AB-1 \| Takeover\n/); assert.match(t, /1 of 3 tasks finished/); assert.match(t, /- Task 1, Work 1 \(Codex; validated\)/);
   assert.match(r, /^# AB-1 \| Takeover by Muse, replacing Gemini\n/); assert.match(r, /its files stay reserved/); assert.match(r, /RETOUR-MUSE\.md\nFirst line/);
-  assert.match(lead, /as the lead of the whole mission/); assert.match(lead, /Sam confirms that Claude no longer works/);
-  for (const x of [t, r, lead]) assert.doesNotMatch(x.replaceAll('Une été', ''), /[àâçèéêëîïôùûœ«»]| [:;] |undefined|null|\[object|\b(?:tâche|pilote|aucun|les|une)\b/i);
+  assert.match(lead, /as the orchestrator of the whole mission/); assert.match(lead, /Sam confirms that Claude no longer works/);
+  for (const x of [t, r, lead]) assert.doesNotMatch(x.replaceAll('Une été', ''), /[àâçèéêëîïôùûœ«»]| [:;] |undefined|null|\[object|\b(?:tâche|orchestrateur|aucun|les|une)\b/i);
   assert.deepEqual(messagesIn({ ...newResume(), from: 'GEMINI', to: 'Muse' }, c, 'REPRISE-MUSE.md', 'en').map((m) => m.text.split('\n')[0]), ['You take over the mission from Gemini. Read:', 'Gemini is replaced by Muse. Update who is in charge. Read:']);
   assert.match(closeIn(c, s, 'en').text, /^Check that everything is finished, then close the mission\. Read:\n/);
 });

@@ -115,6 +115,7 @@ folders. A console shows the progress live, and the report is saved with its pat
 | **Reads** | The Claude app's list of Code sessions (`claude-code-sessions`) | Only when you press **Go to session** on a face: the session id and its last activity, to open the right session. |
 | **Reads** | Your code folders | File names, sizes and line counts. Never sent anywhere. |
 | **Reads** | Coordination documents | Only when the [Coordination view](#coordination-several-ais-on-one-job) is on: known file names in the folders you named, and `git status` of the projects you listed. |
+| **Reads** | The agents you described | Only while you fill in **Start a coordination** or its settings: the files of your agents, in the project, in the folders you add and in your home folder (`~/.claude/agents`, `~/.codex/agents`...), and the rule files of the project (`CLAUDE.md`, `AGENTS.md`...). Only the names and one short line on each agent are kept, for those you choose. |
 | **Writes** | `%LOCALAPPDATA%\AI-Interact\` | Its own data: `settings.json`, `events.jsonl`, `backups\`, `bin\`, `reports\`, `gitleaks.toml`, and `diagnostic.jsonl` if you turn the [diagnostic trace](SECURITY.md#hardening) on. Also `resume.json` (Where was I?), `rules.json` (My rules), `coordination.json` and `coordination-journal.json`, `projects.json`, and `undo\` (copies of your files, only when Undo is on). |
 | **Writes** | `~/.claude/settings.json` | **Only** when you press Install / Repair / Remove hooks, and always after a backup in `%LOCALAPPDATA%\AI-Interact\backups\`. |
 | **Writes** | Your project folders | **Only on your click**: **Put back** and **Undo this** ([Undo](#undo-what-the-ai-did)), a takeover document you confirm, or coordination documents you send to the Recycle Bin ([Coordination](#coordination-several-ais-on-one-job)). |
@@ -168,7 +169,7 @@ You get:
 |---|---|
 | `target\release\ai-interact.exe` | The app. Runs as is, nothing to install. |
 | `target\release\ai-interact-hook.exe` | The hook relay your AIs call (see [The hooks](#the-hooks)). |
-| `target\release\bundle\nsis\AI-Interact_2.1.0_x64-setup.exe` | An optional installer (per user, Start menu entry). |
+| `target\release\bundle\nsis\AI-Interact_2.2.0_x64-setup.exe` | An optional installer (per user, Start menu entry). |
 
 Nothing is code-signed: if you run the installer, Windows SmartScreen may ask you to confirm
 (**More info → Run anyway**). Running `target\release\ai-interact.exe` directly avoids the installer altogether.
@@ -463,15 +464,20 @@ looks at it once, tells what it found and fills in the settings. Nothing in it i
 
 1. **Start a coordination**: describe the job, choose the folder, the AIs, their roles and the level (simple, standard, advanced), then press
    **Create**. The project is added to the list and the tile of the job appears (`my-project-004`). Click it, copy its message into a conversation
-   of the AI that leads. That AI writes the documents, not the app.
+   of the orchestrator, the AI that gives the work and checks it. That AI writes the documents, not the app.
+   **New project, or one already set up?** The form tells you what it found: a team, rules, a follow-up of the work. Only what is missing is created.
+
+   **You already have a team?** The app reads how the project is set up and fills it in: an AI that has its own agents (`.claude/agents`,
+   `.codex/agents`, a folder of your own, or roles written in `CLAUDE.md` or `AGENTS.md`) is one row with its agents under it. Untick those you do
+   not want, or add a folder of agents kept elsewhere. One AI with its agents is enough: there is then a single message to copy.
    If the folder already has such files (`AI-Coordination`, `TASKS.md`, `HANDOFF.md`, `CLAUDE.md`, `AGENTS.md`...), the form offers to go on with
    an open mission, to use your own files, or to have new ones created. **Your files can have any name, and a single file for everything is
    enough**: the tile and its progress come from it, and the message can forbid creating any other. They may be anywhere on this computer, and a
    **whole folder** can be given instead of its files: its texts and those of the folders in it are followed (60 at most), and the ones added
    later count by themselves.
-   For example, Claude leads and Codex reviews, or the other way round. Paste the short message of the lead into the other AI, then
+   For example, Claude is the orchestrator and Codex reviews, or the other way round. Paste the short message of the orchestrator into the other AI, then
    paste its short reply back. The full instructions and the review stay in the project folder.
-2. **Cards**: one per job. Who does what, finished tasks, what waits for a decision, and the one-sentence message to pass on.
+2. **Cards**: one per job. Who does what, agents included, finished tasks, what waits for a decision, and the one-sentence message to pass on.
    For an AI that cannot read this disk, **Prepare for …** gathers the documents in one text and lists what looks sensitive in it.
    Read it before you send it.
 3. **To check** (figure at the top): a report with no follow-up recorded, two AIs with the same files, a job without news. Notifications are optional.

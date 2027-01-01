@@ -9,6 +9,8 @@ use std::collections::BTreeMap;
 pub const MAX_MADE: usize = 40;
 pub const MAX_FILES: usize = 20;
 pub const MAX_DIRS: usize = 5;
+/// Agents kept for one AI.
+pub const MAX_AGENTS: usize = 40;
 const MAX_ID: usize = 40;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -17,6 +19,14 @@ pub struct Mate {
     pub name: String,
     pub role: String,
     pub lead: bool,
+    /// The agents it already has, as they are described in the user's files: it gives them work itself.
+    pub agents: Vec<Helper>,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Helper {
+    pub name: String,
+    pub about: String,
 }
 
 /// One coordination started here. Nothing of it is written in the project: the lead does that, from the prompt.

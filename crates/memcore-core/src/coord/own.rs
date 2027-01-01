@@ -1,8 +1,9 @@
 //! The files people already use to share a work between AIs, whatever their names and their form: one file for everything is enough.
 //! The tasks are looked for as a table, as boxes to tick, as lists under "To do / Done", or as headings with a status line; the
 //! progress comes from them. No particular document is needed, and nothing is asked of the form. Pure: texts in, facts out.
-use super::folder::{self, finish, mark, state_of, Coordination, Lot, Mark, Parts, Progress, Team, DONE};
+use super::folder::{self, finish, mark, state_of, Coordination, Lot, Mark, Parts, Progress, Team, Who, DONE};
 use super::folder_words as w;
+use super::made::Mate;
 use super::privacy::Privacy;
 use regex::Regex;
 use std::sync::OnceLock;
@@ -16,8 +17,8 @@ pub struct Own<'a> {
     pub id: &'a str,
     pub title: &'a str,
     pub level: Option<&'static str>,
-    /// Name, role, lead: as chosen in the form.
-    pub members: Vec<(String, Option<String>, bool)>,
+    /// As chosen in the form, with the agents of each.
+    pub members: &'a [Mate],
     /// When the coordination was made, and the newest date of its files: nothing was written since while they agree.
     pub since: i64,
     pub files_ms: Option<i64>,
@@ -218,7 +219,7 @@ fn column(head: &str) -> Option<&'static str> {
 }
 
 /// A line that stands as a heading, and its depth: `## Codex`, `**Codex**`, `=== Codex ===`, `Codex :`.
-fn heading(l: &str) -> Option<(usize, String)> {
+pub(super) fn heading(l: &str) -> Option<(usize, String)> {
     let t = l.trim();
     if t.starts_with('#') {
         let n = t.len() - t.trim_start_matches('#').len();
@@ -323,37 +324,56 @@ struct Reader<'a, 'b> {
     /// What each task is known by (`print_of`), in the same order.
     prints: Vec<u32>,
     cut: bool,
-    /// What an AI, or the whole mission, says under its own heading.
-    said: Vec<(Option<usize>, Said)>,
+    /// What an AI, one of its agents, or the whole mission, says under its own heading.
+    said: Vec<(Option<Who>, Said)>,
 }
 impl Reader<'_, '_> {
     fn sync(&mut self) {
-        self.names = self.team.list.iter().map(|m| w::fold(&m.name)).collect();
+        self.names = names_in(self.team);
     }
-    /// The AIs named in a cell.
-    fn owners(&mut self, cell: &str) -> Vec<String> {
+    /// The AIs named in a cell, each with its agent when that is who does it.
+    fn owners(&mut self, cell: &str) -> Vec<Who> {
         let f = w::fold(cell);
         if matches!(f.as_str(), "les deux" | "les 2" | "both" | "les ia" | "all" | "tous" | "toutes" | "ensemble" | "equipe" | "team") {
-            return self.team.list.iter().map(|m| m.key.clone()).collect();
+            return (0..self.team.list.len()).map(|i| (i, None)).collect();
         }
-        let mut out: Vec<String> = Vec::new();
-        for n in w::split_flat(cell) {
-            let n = w::name_role(&n).0;
-            let i = match who(&n, &self.names) {
-                Some(i) => Some(i),
-                None => {
-                    let i = self.team.at(n.trim_start_matches(|c: char| !c.is_alphanumeric()));
-                    self.sync();
-                    i
-                }
-            };
-            if let Some(k) = i.map(|i| self.team.list[i].key.clone()).filter(|k| !out.contains(k)) {
-                out.push(k);
-            }
-        }
+        let out = w::split_flat(cell).iter().filter_map(|n| self.team.doer(n, |t, n| who(n, &names_in(t)))).collect();
+        self.sync();
         out
     }
-    fn push(&mut self, id: Option<String>, text: &str, owners: Vec<String>, said: Option<Said>, raw: &str) {
+    /// Somebody of the team, when the text is only their name: an AI, one of its agents, or both.
+    fn known(&mut self, text: &str) -> Option<Who> {
+        let bare = w::fold(text).trim_matches(|c: char| !c.is_alphanumeric()).to_string();
+        if let Some(i) = self.names.iter().position(|x| *x == bare) {
+            return Some((i, None));
+        }
+        if let Some(x) = self.team.hand(text, None).or_else(|| self.team.both(text)) {
+            return Some(x);
+        }
+        let (name, more) = w::name_role(text);
+        let (name, more) = (w::fold(&name).trim_matches(|c: char| !c.is_alphanumeric()).to_string(), more?);
+        match self.names.iter().position(|x| *x == name) {
+            Some(i) => self.team.hand(&more, Some(i)),
+            None => who(&more, &self.names).and_then(|i| self.team.hand(&name, Some(i))),
+        }
+    }
+    /// The agent a line names with a sign of its own: "@dev the engine", "[dev] the engine", "the engine (dev)".
+    fn tagged(&mut self, text: &str) -> Option<(Who, String)> {
+        let t = text.trim();
+        let first = match t.chars().next()? {
+            '@' => t[1..].split_once(char::is_whitespace),
+            '[' => t[1..].split_once(']'),
+            _ => None,
+        };
+        if let Some((n, rest)) = first {
+            if let Some(x) = self.team.hand(n.trim_end_matches([':', ',']), None) {
+                return Some((x, rest.trim_start_matches([':', ' ', '-', '—', '–']).to_string()));
+            }
+        }
+        let said: Vec<&str> = t.split('(').skip(1).filter_map(|x| x.split_once(')')).map(|x| x.0).collect();
+        said.iter().rev().find_map(|s| self.known(s).filter(|x| x.1.is_some())).map(|x| (x, text.to_string()))
+    }
+    fn push(&mut self, id: Option<String>, text: &str, owners: Vec<Who>, said: Option<Said>, raw: &str) {
         if self.lots.len() >= MAX_LOTS {
             self.cut = true;
             return;
@@ -364,7 +384,9 @@ impl Reader<'_, '_> {
         // Not started, and somebody has it.
         let state = if s.state == "waiting" && !owners.is_empty() && !w::fold(raw).contains("attente") && !w::fold(raw).contains("waiting") { "assigned" } else { s.state };
         self.prints.push(print_of(&plain(text)));
+        let (owners, agents) = self.team.owners(&owners);
         self.lots.push(Lot {
+            agents,
             id: id.map_or_else(|| (self.lots.len() + 1).to_string(), |x| pr.clean(&x)), owners, result: pr.clean_path(&plain(text)), files: String::new(), depends: String::new(), check: String::new(), phase: String::new(),
             state, raw: (!known).then(|| pr.clean(&short(raw))), reported: false, paths: Vec::new(), joins: w::is_join(text), builds: w::is_build(text), weight: None, finished: s.done, part: s.part,
         });
@@ -399,14 +421,13 @@ impl Reader<'_, '_> {
                 }
                 let mut owners = self.owners(cell(owner));
                 if owners.is_empty() {
-                    owners = at.member.iter().map(|m| self.team.list[*m].key.clone()).collect();
+                    owners = at.member.into_iter().collect();
                 }
                 let said = cell_state(cell(Some(st)));
                 let Some(t) = task else {
                     // A list of reserved files says nothing of the tasks, nor of who works.
-                    if let (Some(k), Some(s), None) = (owners.first(), said, place("files")) {
-                        let m = self.team.list.iter().position(|m| m.key == *k);
-                        self.said.push((m, s));
+                    if let (Some(x), Some(s), None) = (owners.first(), said, place("files")) {
+                        self.said.push((Some(*x), s));
                     }
                     continue;
                 };
@@ -485,15 +506,18 @@ impl Reader<'_, '_> {
     }
 
     /// Who a line is for, and its text without the name when it only says that: "Codex : the engine".
-    fn named(&self, text: &str, above: Option<usize>) -> (Vec<String>, String) {
-        let key = |i: usize| self.team.list[i].key.clone();
+    fn named(&mut self, text: &str, above: Option<Who>) -> (Vec<Who>, String) {
         if let Some((n, rest)) = text.split_once([':', '|', '—', '–']).filter(|(n, _)| n.chars().count() <= 40) {
-            let bare = w::fold(n).trim_matches(|c: char| !c.is_alphanumeric()).to_string();
-            if let Some(i) = self.names.iter().position(|x| *x == bare) {
-                return (vec![key(i)], rest.trim().to_string());
+            if let Some(x) = self.known(n) {
+                return (vec![x], rest.trim().to_string());
             }
         }
-        (who(text, &self.names).or(above).map(key).into_iter().collect(), text.to_string())
+        if let Some((x, rest)) = self.tagged(text) {
+            return (vec![x], rest);
+        }
+        // Under the heading of an agent, a line that names its AI is still its work.
+        let said = who(text, &self.names).map(|i| above.filter(|a| a.0 == i).unwrap_or((i, None)));
+        (said.or(above).into_iter().collect(), text.to_string())
     }
 }
 
@@ -519,8 +543,8 @@ fn only_name(h: &str, name: &str) -> bool {
 /// The headings above a line: whose part it is, and the state they give ("Done").
 #[derive(Default)]
 struct Path {
-    stack: Vec<(usize, Option<usize>, Option<(&'static str, bool)>)>,
-    member: Option<usize>,
+    stack: Vec<(usize, Option<Who>, Option<(&'static str, bool)>)>,
+    member: Option<Who>,
     state: Option<&'static str>,
     done: bool,
     /// The last heading is the name of an AI.
@@ -534,8 +558,12 @@ impl Path {
         while self.stack.last().is_some_and(|x| x.0 >= n) {
             self.stack.pop();
         }
-        let mut m = who(&h, &rd.names);
-        if m.is_none() {
+        // "Dev", "Claude (dev)", "Dev: in progress": an agent. "The page (dev)" is a task of an agent.
+        let label = h.split([':', '—', '–', '|']).next().unwrap_or("").trim().to_string();
+        let whole = rd.known(&label).filter(|x| x.1.is_some());
+        let hand = whole.or_else(|| rd.tagged(&h).map(|x| x.0));
+        let mut m = who(&h, &rd.names).filter(|_| hand.is_none());
+        if m.is_none() && hand.is_none() {
             let known: Vec<String> = KNOWN.iter().map(|s| s.to_string()).collect();
             if let Some(i) = who(&h, &known).filter(|i| h.split_whitespace().count() <= 3 && only_name(&h, KNOWN[*i])) {
                 m = rd.team.at(KNOWN[i]);
@@ -543,10 +571,15 @@ impl Path {
             }
         }
         // "À faire", "Codex : à faire".
-        let bare = m.map_or(h.clone(), |i| w::fold(&h).replacen(&rd.names[i], " ", 1).trim_matches(|c: char| !c.is_alphanumeric()).to_string());
+        let bare = match (whole, m) {
+            (Some(_), _) => h[h.find(&label).map_or(0, |i| i + label.len())..].trim_matches(|c: char| !c.is_alphanumeric()).to_string(),
+            (_, Some(i)) => w::fold(&h).replacen(&rd.names[i], " ", 1).trim_matches(|c: char| !c.is_alphanumeric()).to_string(),
+            _ => h.clone(),
+        };
+        let is_name = m.is_some_and(|i| only_name(&h, &rd.names[i])) || (whole.is_some() && bare.is_empty());
         let s = Some(bare).filter(|b| b.split_whitespace().count() <= 4).and_then(|b| heading_state(&b)).map(|s| (s.state, s.done));
-        self.own = Some(m.is_some_and(|i| only_name(&h, &rd.names[i])));
-        self.stack.push((n, m, s));
+        self.own = Some(is_name);
+        self.stack.push((n, hand.or(m.map(|i| (i, None))), s));
         self.member = self.stack.iter().rev().find_map(|x| x.1);
         let st = self.stack.iter().rev().find_map(|x| x.2);
         (self.state, self.done) = (st.map(|x| x.0), st.is_some_and(|x| x.1));
@@ -561,15 +594,19 @@ fn is_locks(n: &str) -> bool {
 fn texts_of(docs: &[(String, String)]) -> Texts<'_> {
     docs.iter().filter(|(n, _)| !is_locks(n)).map(|(n, t)| (n.as_str(), folder::lines(t).collect())).collect()
 }
-fn team_of<'a>(own: &Own, owner_name: &'a str, pr: &'a Privacy) -> Team<'a> {
-    let mut team = Team { list: Vec::new(), owner_name, pr };
-    for (name, role, lead) in &own.members {
-        if let Some(i) = team.at(name) {
-            team.role(name, role.clone());
-            team.list[i].lead |= *lead;
+fn team_of<'a>(own: &Own<'a>, owner_name: &'a str, pr: &'a Privacy) -> Team<'a> {
+    let mut team = Team { list: Vec::new(), owner_name, pr, crew: own.members };
+    for m in own.members {
+        if let Some(i) = team.at(&m.name) {
+            team.role(&m.name, Some(m.role.clone()).filter(|r| !r.is_empty()));
+            team.list[i].lead |= m.lead;
         }
     }
     team
+}
+/// The folded names of the AIs, in the order of the list.
+fn names_in(team: &Team) -> Vec<String> {
+    team.list.iter().map(|m| w::fold(&m.name)).collect()
 }
 
 /// What is read of these files for this coordination: its part when there is one, else everything.
@@ -636,7 +673,7 @@ pub fn parse(docs: &[(String, String)], own: &Own, owner_name: &str, pr: &Privac
     // The line of this coordination. The one of another mission, kept in the same file, is never taken for it.
     let marks: Vec<Mark> = texts.iter().flat_map(|(_, t)| t.iter()).filter_map(|l| mark(l, "mission")).collect();
     let line = marks.iter().filter(|m| m.get("id").eq_ignore_ascii_case(own.id)).max_by_key(|m| m.at(now));
-    if let Some(i) = line.map(|m| w::name_role(m.get("owner")).0).filter(|n| !n.is_empty()).and_then(|n| team.at(&n)) {
+    if let Some((i, _)) = line.map(|m| m.get("owner").to_string()).filter(|n| !n.is_empty()).and_then(|n| team.doer(&n, |t, n| names_in(t).iter().position(|x| *x == w::fold(n)))) {
         team.list.iter_mut().for_each(|m| m.lead = false);
         team.list[i].lead = true;
     }
@@ -682,7 +719,7 @@ pub fn parse(docs: &[(String, String)], own: &Own, owner_name: &str, pr: &Privac
         }
     }
     // The places of `said` are those of the list as it was read: kept by key before the lead goes first.
-    let told_by: Vec<(String, &'static str)> = said.iter().filter_map(|(m, s)| m.and_then(|i| team.list.get(i)).map(|m| (m.key.clone(), s.state))).collect();
+    let told_by: Vec<(String, Option<usize>, &'static str)> = said.iter().filter_map(|(m, s)| m.and_then(|(i, a)| Some((team.list.get(i)?.key.clone(), a, s.state)))).collect();
     team.list.sort_by_key(|m| !m.lead);
 
     // Written since it was made; when several coordinations share the files, only what names this one tells that it began.
@@ -702,8 +739,18 @@ pub fn parse(docs: &[(String, String)], own: &Own, owner_name: &str, pr: &Privac
         level = level.or_else(|| w::level(l));
     }
     let mut c = finish(Parts { id: own.id.to_string(), at, state, no_locks: locks.is_none(), locks, team, lots, cut }, owner_name, pr);
-    for (key, state) in told_by {
+    for (key, agent, state) in told_by {
         if let Some(m) = c.members.iter_mut().find(|m| m.key == key) {
+            if let Some(h) = agent.and_then(|a| m.agents.get_mut(a)) {
+                // One of its agents says where it stands: its AI is at work when nothing else tells.
+                if h.total == 0 || matches!(state, "blocked" | "decision") {
+                    h.state = state;
+                }
+                if m.from == "none" && !matches!(state, "unknown" | "waiting") {
+                    (m.state, m.from) = ("doing", "mission");
+                }
+                continue;
+            }
             if matches!(m.from, "none" | "mission") || matches!(state, "blocked" | "decision") {
                 (m.state, m.from) = (state, "mission");
             }
@@ -733,13 +780,15 @@ fn worked_out(lots: &[Lot]) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::made::Helper;
     const NOW: i64 = 1_798_300_000_000;
 
     fn docs(files: &[(&str, &str)]) -> Vec<(String, String)> {
         files.iter().map(|(n, t)| (n.to_string(), t.to_string())).collect()
     }
     fn own(old: &[u32], written: bool) -> Own<'_> {
-        let members = vec![("Claude".into(), Some("Lead".into()), true), ("Codex".into(), None, false)];
+        static TEAM: OnceLock<Vec<Mate>> = OnceLock::new();
+        let members = TEAM.get_or_init(|| vec![mate("Claude", "Lead", &[]), mate("Codex", "", &[])]);
         Own { id: "atlas-004", title: "The engine", level: Some("simple"), members, since: NOW - 10_000, files_ms: Some(NOW - if written { 1_000 } else { 50_000 }), old }
     }
     fn read(files: &[(&str, &str)]) -> Coordination {
@@ -750,6 +799,68 @@ mod tests {
         let old = finished(&docs(&[("agent.md", before)]), &own(&[], false));
         parse(&docs(&[("agent.md", after)]), &own(&old, before != after), "Aurore", &Privacy::default(), NOW)
     }
+    /// The first one of a list leads: here, the one that is called Claude.
+    fn mate(name: &str, role: &str, agents: &[&str]) -> Mate {
+        Mate { name: name.into(), role: role.into(), lead: name == "Claude", agents: agents.iter().map(|a| Helper { name: a.to_string(), about: String::new() }).collect() }
+    }
+    /// One AI that leads its own agents, and another one beside.
+    fn with_agents(t: &str) -> Coordination {
+        let team = [mate("Claude", "", &["orchestrateur", "dev", "concepteur", "code-reviewer", "tests"]), mate("Codex", "", &["explorer", "tests"])];
+        let o = Own { id: "atlas-004", title: "The engine", level: None, members: &team, since: NOW - 10_000, files_ms: Some(NOW - 1_000), old: &[] };
+        parse(&docs(&[("suivi.md", t)]), &o, "Aurore", &Privacy::default(), NOW)
+    }
+    /// `Codex: explorer 1/2 doing`: the agents of each AI that have something to do.
+    fn hands(c: &Coordination) -> Vec<String> {
+        c.members.iter().flat_map(|m| m.agents.iter().filter(|h| h.state != "none").map(|h| format!("{}: {} {}/{} {}", m.name, h.name, h.done, h.total, h.state))).collect()
+    }
+    fn names(c: &Coordination) -> Vec<&str> {
+        c.members.iter().map(|m| m.name.as_str()).collect()
+    }
+
+    #[test]
+    fn an_agent_named_in_a_table_is_its_ai_at_work_and_not_one_more_ai() {
+        let t = "| Tâche | Qui | État |\n|---|---|---|\n| Le moteur | dev | fait |\n| La page | Claude (dev) | en cours |\n| Les plans | @concepteur | à faire |\n| La relecture | Claude Code Reviewer | à faire |\n| La carte | Codex (explorer) | fait |\n| Les essais | tests (Codex) | en cours |\n| Le bilan | l'orchestrateur | à faire |\n| Le reste | Claude | à faire |\n";
+        let c = with_agents(t);
+        assert_eq!(names(&c), ["Claude", "Codex"]);
+        assert_eq!(hands(&c), ["Claude: orchestrateur 0/1 assigned", "Claude: dev 1/2 doing", "Claude: concepteur 0/1 assigned", "Claude: code-reviewer 0/1 assigned", "Codex: explorer 1/1 delivered", "Codex: tests 0/1 doing"]);
+        assert_eq!((of(&c, "CLAUDE").done, of(&c, "CLAUDE").total, of(&c, "CODEX").total), (1, 6, 2));
+        assert_eq!(bar(&c), (2, 8, 25));
+        assert_eq!(c.lots[0].owners, ["CLAUDE"]);
+        assert_eq!((c.lots[0].agents[0].ai.as_str(), c.lots[0].agents[0].name.as_str()), ("CLAUDE", "dev"));
+        assert!(c.lots[7].agents.is_empty());
+    }
+
+    #[test]
+    fn boxes_lists_and_headings_name_agents_too() {
+        let c = with_agents("# atlas\n\n## Dev\n- [x] Le moteur\n- [ ] La page\n\n## Codex\n- [ ] La carte\n- [ ] explorer : les fichiers\n\n## Divers\n- [ ] @concepteur les plans\n- [ ] relire tout (code-reviewer)\n- [ ] le design de la page\n");
+        assert_eq!(names(&c), ["Claude", "Codex"]);
+        assert_eq!(hands(&c), ["Claude: dev 1/2 assigned", "Claude: concepteur 0/1 assigned", "Claude: code-reviewer 0/1 assigned", "Codex: explorer 0/1 assigned"]);
+        assert_eq!(c.lots[4].result, "les plans");
+        assert!(c.lots[6].owners.is_empty(), "a word of a sentence is nobody");
+        let c = with_agents("## À faire\n- Claude (dev) : la page\n- concepteur : les plans\n\n## Fait\n- dev : le moteur\n");
+        assert_eq!(hands(&c).len(), 2);
+        assert_eq!(names(&c), ["Claude", "Codex"]);
+        let c = with_agents("## La page (dev)\nÉtat : en cours\n\n## Dev : terminé\n\n## Claude (concepteur)\n- [ ] les plans\n");
+        assert_eq!(names(&c), ["Claude", "Codex"]);
+        assert_eq!(hands(&c), ["Claude: dev 0/0 doing", "Claude: concepteur 0/1 assigned"]);
+    }
+
+    #[test]
+    fn an_agent_says_where_it_stands_without_any_task() {
+        let c = with_agents("| Agent | État |\n|---|---|\n| dev | en cours |\n| concepteur | terminé |\n");
+        assert_eq!(hands(&c), ["Claude: dev 0/0 doing", "Claude: concepteur 0/0 delivered"]);
+        assert_eq!((of(&c, "CLAUDE").state, of(&c, "CODEX").state), ("doing", "unknown"));
+        assert!(c.progress.is_none());
+    }
+
+    #[test]
+    fn an_agent_added_since_goes_to_the_one_that_leads() {
+        let c = with_agents("| Tâche | Qui | État |\n|---|---|---|\n| Les textes | rédacteur | en cours |\n| Le son | Claude (monteur) | à faire |\n| Le tri | Codex (relecture) | à faire |\n| Le reste | pilote | à faire |\n| L'aide | Gemini | à faire |\n");
+        assert_eq!(names(&c), ["Claude", "Codex", "Gemini"]);
+        assert_eq!(hands(&c), ["Claude: rédacteur 0/1 doing", "Claude: monteur 0/1 assigned"]);
+        assert_eq!(of(&c, "CLAUDE").total, 3);
+    }
+
     fn bar(c: &Coordination) -> (usize, usize, u32) {
         c.progress.as_ref().map(|p| (p.done, p.total, p.percent)).expect("a progress")
     }
@@ -840,7 +951,7 @@ mod tests {
     #[test]
     fn nothing_was_written_since_it_was_made() {
         let docs = vec![("agent.md".to_string(), "# Rules\n".to_string())];
-        let own = Own { id: "atlas-004", title: "x", level: None, members: vec![("Claude".into(), None, true)], since: NOW, files_ms: Some(NOW - 5_000), old: &[] };
+        let own = Own { id: "atlas-004", title: "x", level: None, members: &[mate("Claude", "", &[])], since: NOW, files_ms: Some(NOW - 5_000), old: &[] };
         assert_eq!(parse(&docs, &own, "", &Privacy::default(), NOW).state, "ready");
     }
 

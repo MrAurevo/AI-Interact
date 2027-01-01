@@ -142,6 +142,7 @@ fn main() {
             coord::folders::read_coordination_doc,
             coord::folders::show_coordination_doc,
             coord::look::look_for_coordination,
+            coord::crew::look_for_agents,
             coord::made::create_coordination,
             coord::made::forget_coordination,
             coord::made::choose_coordination_files,

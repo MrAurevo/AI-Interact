@@ -88,6 +88,14 @@ pub fn column(head: &str) -> Option<&'static str> {
         None
     }
 }
+/// The same, with the words people use instead of the ones the message asks for: "Tâche | Qui | État".
+pub fn loose_column(head: &str) -> Option<&'static str> {
+    column(head).or_else(|| match fold(head).as_str() {
+        "tache" | "taches" | "travail" | "work" => Some("task"),
+        "qui" | "who" | "agent" | "agents" | "assigne a" | "assigned to" => Some("who"),
+        _ => None,
+    })
+}
 
 struct W {
     level: Regex,
@@ -103,7 +111,7 @@ fn w() -> &'static W {
         let re = |s: &str| Regex::new(s).unwrap();
         W {
             level: re(r"(?i)\b(?:niveau|level)\s*:\s*\**\s*(simple|standard|avanc|advanced)"),
-            lead: re(r"(?i)^[\s>*-]*(?:pilote|lead(?: ai)?)\s*\**\s*:\s*\**\s*([^.;|]+)"),
+            lead: re(r"(?i)^[\s>*-]*(?:orchestrat(?:eur|rice|or)|pilote|lead(?: ai)?|coordinat(?:eur|rice|or)|chef d['’]orchestre)\s*\**\s*:\s*\**\s*([^.;|]+)"),
             team: re(r"(?i)\b(participants?)\s*\**\s*:\s*\**\s*([^|]+)"),
             project: re(r"(?i)^[\s>*-]*(?:projet|project)\s*\**\s*:\s*\**\s*([^`|]+)"),
             blocker: re(r"(?i)^[\s>*-]*(?:blocages?|blockers?)\b[^:]*:\s*(.+)$"),
@@ -121,9 +129,9 @@ pub fn level(line: &str) -> Option<&'static str> {
     })
 }
 
-/// "Pilote : Claude. Participants : …": the one who leads.
+/// "Orchestrateur : Claude. Participants : …": the one who leads. "Orchestrateur : dirige les autres" says what it does instead.
 pub fn lead(line: &str) -> Option<String> {
-    w().lead.captures(line).map(|c| c[1].trim().to_string())
+    w().lead.captures(line).map(|c| c[1].trim().to_string()).filter(|n| n.starts_with(|c: char| c.is_uppercase() || !c.is_alphabetic()) || super::agents::ai_of(n).is_some())
 }
 
 /// "Participants : A (role), B (role)" or "Participant : A, role": who takes part, with a role when one is given.
@@ -268,6 +276,7 @@ mod tests {
             assert_eq!(column(head), Some(want), "{head}");
         }
         assert_eq!(column("Task force"), None);
+        assert_eq!([loose_column("Tâche"), loose_column("**Qui**"), loose_column("État"), loose_column("Tâche force")], [Some("task"), Some("who"), Some("state"), None]);
         assert_eq!(lead("- Lead: Claude. Participants: Codex (code), Gemini").as_deref(), Some("Claude"));
         assert_eq!(team("- Lead: Claude. Participants: Codex (code, tests) and Gemini."), vec![("Codex".into(), Some("code, tests".into())), ("Gemini".into(), None)]);
         assert_eq!(level("- Level: Advanced"), Some("advanced"));
@@ -289,6 +298,10 @@ mod tests {
         assert_eq!(team("- Pilote : Claude. Participant : Codex, relecteur"), vec![("Codex".into(), Some("relecteur".into()))]);
         assert_eq!(lead("| Claude | Pilote : coordination |"), None);
         assert_eq!(lead("- Claude 1 : pilote (bilan)"), None);
+        for l in ["- **Orchestrateur** : Claude. Participants : Codex", "Orchestrator: Claude", "Coordinatrice : Claude", "- Chef d’orchestre : Claude", "Pilote : claude"] {
+            assert!(lead(l).is_some_and(|n| n.trim_matches('*').eq_ignore_ascii_case("claude")), "{l}");
+        }
+        assert_eq!(lead("- Orchestrateur : répartit le travail"), None);
         assert_eq!(level("Vérification attendue : `node --test` passe. Niveau : Simple."), Some("simple"));
         assert_eq!(level("- Niveau : avancé"), Some("advanced"));
         assert_eq!(level("- Niveau : inconnu"), None);

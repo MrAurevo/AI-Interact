@@ -5,7 +5,7 @@
 //! The meaning of the documents is in `memcore_core::coord::folder`.
 use super::*;
 use memcore_core::coord::folder::Coordination;
-use memcore_core::coord::made::project_of;
+use memcore_core::coord::made::{project_of, Made};
 use memcore_core::coord::privacy::Found;
 
 pub const FOLDER: &str = "AI-Coordination";
@@ -91,6 +91,8 @@ pub(super) type Spots = HashMap<String, Spot>;
 pub(super) type Sig = Vec<(String, u64, i64)>;
 pub(super) struct Known {
     sig: Sig,
+    /// The teams of the forms it was read with (`print_of`).
+    crew: u64,
     pub parsed: Vec<Coordination>,
     pub files: Vec<FileDto>,
     /// The documents said less than before: looked at once more before it is believed (a file being rewritten).
@@ -140,6 +142,11 @@ pub(super) fn listing(dir: &Path) -> Option<(Sig, Vec<PathBuf>, bool)> {
     Some((files, dirs, more))
 }
 
+/// A number that changes when a form says something else of its team.
+fn print_of(made: &[Made]) -> u64 {
+    made.iter().fold(0, |h, m| m.members.iter().fold(hash_of(h, m.id.as_bytes()), |h, x| x.agents.iter().fold(hash_of(h, format!("\0{}\0{}", x.name, x.lead).as_bytes()), |h, a| hash_of(h, format!("\x01{}\x01{}", a.name, a.about).as_bytes()))))
+}
+
 pub(super) fn plain_dir(p: &Path) -> bool {
     fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && !is_link(&m))
 }
@@ -174,7 +181,7 @@ pub(super) fn would_go_online(dir: &Path, name: &str) -> bool {
 
 impl Folders {
     #[allow(clippy::too_many_arguments)]
-    pub fn scan(&mut self, now: i64, s: &Settings, c: &Checked, pr: &Privacy, projects: &[(ProjectCfg, Result<PathBuf, &'static str>)], ask_git: bool, stop: &dyn Fn() -> bool, beat: &dyn Fn()) {
+    pub fn scan(&mut self, now: i64, s: &Settings, c: &Checked, pr: &Privacy, projects: &[(ProjectCfg, Result<PathBuf, &'static str>)], made: &[Made], ask_git: bool, stop: &dyn Fn() -> bool, beat: &dyn Fn()) {
         let before = std::mem::take(&mut self.known);
         let exposed_before = std::mem::take(&mut self.exposed);
         let (mut list, mut places, mut spots) = (Vec::new(), Vec::new(), Spots::new());
@@ -232,7 +239,7 @@ impl Folders {
                 if sig.is_empty() {
                     continue;
                 }
-                let known = look(&dir, sig, before.get(&dir), s, pr, now);
+                let known = look(&dir, sig, before.get(&dir), s, pr, made, now);
                 let sub = dir.strip_prefix(&base).unwrap_or(Path::new("")).to_string_lossy().into_owned();
                 for info in &known.parsed {
                     let key = format!("{:016x}", hash_of(0, format!("{}\0{}\0{}", id.as_deref().unwrap_or(""), sub.to_lowercase(), info.id).as_bytes()));
@@ -250,11 +257,12 @@ impl Folders {
     }
 }
 
-pub(super) fn look(dir: &Path, sig: Sig, old: Option<&Known>, s: &Settings, pr: &Privacy, now: i64) -> Known {
+pub(super) fn look(dir: &Path, sig: Sig, old: Option<&Known>, s: &Settings, pr: &Privacy, made: &[Made], now: i64) -> Known {
+    let crew = print_of(made);
     let keep = |o: &Known| (o.parsed.clone(), o.files.clone());
-    if let Some(o) = old.filter(|o| o.sig == sig) {
+    if let Some(o) = old.filter(|o| o.sig == sig && o.crew == crew) {
         let (parsed, files) = keep(o);
-        return Known { sig, parsed, files, waited: o.waited };
+        return Known { sig, crew, parsed, files, waited: o.waited };
     }
     let mut left = MAX_FOLDER_READ;
     let mut docs: Vec<(String, String)> = Vec::new();
@@ -286,15 +294,15 @@ pub(super) fn look(dir: &Path, sig: Sig, old: Option<&Known>, s: &Settings, pr: 
         })
         .collect();
     let names: Vec<String> = sig.iter().map(|f| f.0.clone()).collect();
-    let parsed = folder::parse(&docs, &names, &s.owner_name, pr, now);
+    let parsed = folder::parse_with(&docs, &names, made, &s.owner_name, pr, now);
     if let Some(o) = old {
         let less = o.parsed.iter().any(|p| !p.id.is_empty() && !parsed.iter().any(|n| n.id == p.id && (n.lots.len() >= p.lots.len() || !n.lots.is_empty())));
         if again || (less && !o.waited) {
             // The last good reading stays, and the next round looks again.
-            return Known { sig: Vec::new(), parsed: o.parsed.clone(), files, waited: less };
+            return Known { sig: Vec::new(), crew, parsed: o.parsed.clone(), files, waited: less };
         }
     }
-    Known { sig: if again { Vec::new() } else { sig }, parsed, files, waited: false }
+    Known { sig: if again { Vec::new() } else { sig }, crew, parsed, files, waited: false }
 }
 
 impl Coord {

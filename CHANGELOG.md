@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.2.0
+
+- **The team you already have**: "Start a coordination" reads how your project is set up and fills in the team by itself. One AI that gives work
+  to its own agents (`dev`, `designer`, `tester`...) is one row with its agents under it, not one row for each. They are found in the folders of
+  the tools (`.claude/agents`, `.codex/agents`, `.cursor/agents`, `.github/agents`...), in folders of your own (`agents`, `docs/roles`...), and in
+  the files that say who does what (`CLAUDE.md`, `AGENTS.md`...). Your personal agents are listed too, unticked. Untick what you do not want, or
+  add a folder of agents kept somewhere else.
+- **Already there, or to be created**: the form says first whether your project has a way of working with several AIs: the team, the rules and
+  the follow-up of the work, each found or missing. What exists is used as it is, and the message asks the orchestrator to create only what is
+  missing, after checking that it does not exist under another name.
+- **One AI is enough**: an AI with agents can run a job alone. There is then a single message to copy, and it asks the AI to use the agents it
+  has, as they are described, without writing new ones.
+- **The lead is called the orchestrator** in the whole Coordination view. When your files name one, it is chosen by itself.
+- **Agents on the tile**: under each AI, its agents with the tasks each has finished. A table of tasks is read with other words too, such as
+  `Tâche | Qui | État`.
+
 ## 2.1.0
 
 The Coordination view takes your project as it is: one click creates the job, and the files your AIs already share are used as they are.

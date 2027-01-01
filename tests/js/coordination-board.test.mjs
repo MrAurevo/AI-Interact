@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { FILTERS, LEVELS, STATES, aisOf, cardsOf, commonDocs, figures, folderPath, foundIn, hide, historyOf, idOf, isDue, messagesOf as messagesIn, newProject, outsideDocs, outsideFor, outsideText as outsideIn, partOf, pathIn, pick, presenceOf, shielded } from '../../ui/coordination/board-model.js';
+import { FILTERS, LEVELS, STATES, aisOf, cardsOf, commonDocs, doersOf, figures, folderPath, foundIn, hide, historyOf, idOf, isDue, messagesOf as messagesIn, newProject, outsideDocs, outsideFor, outsideText as outsideIn, partOf, pathIn, pick, presenceOf, shielded } from '../../ui/coordination/board-model.js';
 import { STRINGS } from '../../ui/i18n.js';
 
 const messagesOf = (card) => messagesIn(card, 'fr'), outsideText = (member, docs) => outsideIn(member, docs, 'fr');
@@ -204,4 +204,20 @@ test('a path is joined the way its system writes it', async () => {
   assert.equal(join('/srv/docs/', 'HUB-1', '/TASKS.md'), '/srv/docs/HUB-1/TASKS.md');
   assert.equal(join('C:\\docs\\', 'HUB-1', 'TASKS.md'), 'C:\\docs\\HUB-1\\TASKS.md');
   assert.equal(join('', '/srv/docs', 'a'), '/srv/docs/a');
+});
+
+test('the agents of an AI are on its tile, and a task says which one does it', () => {
+  const agents = [{ name: 'dev', about: 'Writes the code' }, { name: 'tester', about: '' }];
+  const [a] = cardsOf(snap({ made: [made('projet-ete-001', { members: [{ name: 'Claude', role: '', lead: true, agents }] })] }));
+  assert.deepEqual(a.members[0].agents, agents.map((x) => ({ ...x, state: 'none', done: 0, total: 0 })));
+  assert.deepEqual(cardsOf(snap({ made: [made('projet-ete-001')] }))[0].members.map((m) => m.agents), [[], []], 'a coordination of an earlier version');
+  const c = cardsOf(snap({ folders: [folder('AB-1', { members: [mate('Claude', 'doing', { lead: true }), mate('Codex', 'doing')] })] }))[0], does = (owners, by) => doersOf(c, { owners, agents: by });
+  assert.equal(does(['CLAUDE', 'CODEX'], [{ ai: 'CLAUDE', name: 'dev' }, { ai: 'CLAUDE', name: 'tester' }]), 'Claude (dev, tester), Codex');
+  assert.deepEqual([does(['CODEX']), does([]), does(['ZED'])], ['Codex', '', 'ZED']);
+});
+
+test('a private project: the folders of its agents are hidden too', () => {
+  const draft = { path: 'D:\\Projet été', agentDirs: ['E:\\Mes agents'], agents: [{ name: 'x', from: 'C:\\Users\\sam\\.claude\\agents\\x.md' }, { name: 'y', from: '.claude\\agents\\y.md' }, null] };
+  const [c] = cardsOf({ ...snap({ made: [made('projet-ete-001', { draft })] }), config: { ...snap().config, projects: [{ id: 'p1', label: 'Projet été', path: 'D:\\Projet été', prefixes: [], private: true }] } });
+  assert.equal(shielded(c, 'E:\\Mes agents\\a.md, C:\\Users\\sam\\.claude\\agents\\x.md, .claude\\agents\\y.md', 'Projet été'), '[…]\\a.md, […]\\x.md, .claude\\agents\\y.md');
 });
