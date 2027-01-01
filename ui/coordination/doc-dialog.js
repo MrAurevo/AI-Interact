@@ -1,6 +1,6 @@
 // Two windows of the board: one document as it is on the disk, and the whole of what an AI without access to the disk needs.
 // Both list what is sensitive before anything is copied. The text comes from the backend by a key and a name, never by a path.
-import { foundIn, outsideDocs, outsideText } from './board-model.js';
+import { foundIn, outsideDocs, outsideText, partOf } from './board-model.js';
 import { h, icon, setText } from './dom.js';
 
 let count = 0;
@@ -54,7 +54,7 @@ export function openOutside({ t, api, lang = () => 'en', toast, card, member, op
   w.body.append(h('p', { cls: 'cb-hint', text: t('coord.b.opening') }));
   const names = outsideDocs(card, member);
   // One document that cannot be read stops it all: the AI would work on half of its instructions without knowing.
-  Promise.all(names.map((n) => api.readDoc(card.docs, n))).then((docs) => { if (w.d.isConnected) fill(w, { t, toast, text: outsideText(member, docs, lang()), found: foundIn(docs), several: true }); },
+  Promise.all(names.map((n) => api.readDoc(card.docs, n))).then((docs) => { if (w.d.isConnected) fill(w, { t, toast, text: outsideText(member, docs, lang(), partOf(card, member)), found: foundIn(docs), several: true }); },
     (e) => { w.body.replaceChildren(h('p', { cls: 'cb-hint', attrs: { role: 'alert' }, text: reason(t, e) })); });
   return w.d;
 }

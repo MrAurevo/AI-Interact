@@ -168,7 +168,7 @@ You get:
 |---|---|
 | `target\release\ai-interact.exe` | The app. Runs as is, nothing to install. |
 | `target\release\ai-interact-hook.exe` | The hook relay your AIs call (see [The hooks](#the-hooks)). |
-| `target\release\bundle\nsis\AI-Interact_2.0.0_x64-setup.exe` | An optional installer (per user, Start menu entry). |
+| `target\release\bundle\nsis\AI-Interact_2.1.0_x64-setup.exe` | An optional installer (per user, Start menu entry). |
 
 Nothing is code-signed: if you run the installer, Windows SmartScreen may ask you to confirm
 (**More info → Run anyway**). Running `target\release\ai-interact.exe` directly avoids the installer altogether.
@@ -458,10 +458,17 @@ which files are reserved, who has finished. This view reads those files and tell
 it on**, application only.
 
 Turn the view on first, in the desktop app: name the coordination folder, the projects to follow and at least one **forbidden
-folder**, which is never read.
+folder**, which is never read. **You already have files your AIs use to work together?** Choose their folder on that first screen: the app
+looks at it once, tells what it found and fills in the settings. Nothing in it is changed.
 
-1. **Start a coordination**: describe the job, choose the folder, the AIs, their roles and the level (simple, standard, advanced). Copy
-   the message into a conversation of the AI that leads. That AI creates the documents, not the app.
+1. **Start a coordination**: describe the job, choose the folder, the AIs, their roles and the level (simple, standard, advanced), then press
+   **Create**. The project is added to the list and the tile of the job appears (`my-project-004`). Click it, copy its message into a conversation
+   of the AI that leads. That AI writes the documents, not the app.
+   If the folder already has such files (`AI-Coordination`, `TASKS.md`, `HANDOFF.md`, `CLAUDE.md`, `AGENTS.md`...), the form offers to go on with
+   an open mission, to use your own files, or to have new ones created. **Your files can have any name, and a single file for everything is
+   enough**: the tile and its progress come from it, and the message can forbid creating any other. They may be anywhere on this computer, and a
+   **whole folder** can be given instead of its files: its texts and those of the folders in it are followed (60 at most), and the ones added
+   later count by themselves.
    For example, Claude leads and Codex reviews, or the other way round. Paste the short message of the lead into the other AI, then
    paste its short reply back. The full instructions and the review stay in the project folder.
 2. **Cards**: one per job. Who does what, finished tasks, what waits for a decision, and the one-sentence message to pass on.
@@ -695,6 +702,7 @@ to build it. Nobody has tried it yet.
 | Notifications | through the tray icon | through the desktop's notification service | to add |
 | Running a project diagnosis | your PowerShell script | not available | not available |
 | Choosing a folder in "Start a coordination" | folder window | type the path | type the path |
+| Choosing your own files in "Start a coordination" | ticked in the list, or added with a window, whole folders too | ticked in the list of what the folder holds | ticked in the list |
 | Transparent corner window | yes | yes, needs a compositor | needs `macOSPrivateApi` |
 | Tray icon | yes | AppIndicator (GNOME: extension) | menu bar |
 | Global shortcuts | yes | yes on KDE; other Wayland desktops may block them | may need Accessibility access |

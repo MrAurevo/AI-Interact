@@ -65,7 +65,18 @@ pub struct Lot {
     #[serde(skip)]
     pub builds: bool,
     #[serde(skip)]
-    weight: Option<u32>,
+    pub(super) weight: Option<u32>,
+    /// Finished for good though its state does not say "validated": in the files of the user, "done" is the last word.
+    #[serde(skip)]
+    pub(super) finished: bool,
+    /// How much of it is done, out of 100, when it is written.
+    #[serde(skip)]
+    pub(super) part: u32,
+}
+impl Lot {
+    pub(super) fn is_done(&self) -> bool {
+        self.finished || DONE.contains(&self.state)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -157,7 +168,7 @@ pub fn state_of(status: &str, step: &str) -> &'static str {
         _ => "unknown",
     }
 }
-const DONE: [&str; 2] = ["validated", "closed"];
+pub(super) const DONE: [&str; 2] = ["validated", "closed"];
 /// For someone with several lots, the state that matters most.
 const FIRST: [&str; 13] = ["decision", "blocked", "changes", "doing", "accepted", "review", "delivered", "assigned", "waiting", "unknown", "validated", "closed", "cancelled"];
 
@@ -182,19 +193,20 @@ fn name_of(key: &str) -> String {
     key.split('-').map(|p| p.chars().enumerate().map(|(i, c)| if i == 0 { c } else { c.to_ascii_lowercase() }).collect::<String>()).collect::<Vec<_>>().join(" ")
 }
 
-struct Mark {
-    attrs: Vec<(String, String)>,
+#[derive(Clone)]
+pub(super) struct Mark {
+    pub(super) attrs: Vec<(String, String)>,
 }
 impl Mark {
-    fn get(&self, k: &str) -> &str {
+    pub(super) fn get(&self, k: &str) -> &str {
         self.attrs.iter().find(|(n, _)| n == k).map_or("", |(_, v)| v.trim())
     }
-    fn at(&self, now: i64) -> Option<i64> {
+    pub(super) fn at(&self, now: i64) -> Option<i64> {
         parse_instant(self.get("updated")).map(|(ms, _)| ms).filter(|ms| *ms <= now + FUTURE_SLACK_MS)
     }
 }
 /// `<!-- mission … -->` or `<!-- report … -->`.
-fn mark(line: &str, kind: &str) -> Option<Mark> {
+pub(super) fn mark(line: &str, kind: &str) -> Option<Mark> {
     static R: OnceLock<Regex> = OnceLock::new();
     let inner = line.trim().strip_prefix("<!--")?.trim_start().strip_prefix(kind)?;
     if !inner.starts_with(char::is_whitespace) {
@@ -208,7 +220,7 @@ fn good_id(id: &str) -> bool {
 }
 
 /// The lines of a document, without the examples between fences.
-fn lines(text: &str) -> impl Iterator<Item = &str> {
+pub(super) fn lines(text: &str) -> impl Iterator<Item = &str> {
     let mut fence: Option<&str> = None;
     text.lines().filter(move |l| {
         let t = l.trim_start();
@@ -224,7 +236,7 @@ fn lines(text: &str) -> impl Iterator<Item = &str> {
 }
 
 /// The cells of a table row; `\|` is a character of the text.
-fn cells(line: &str) -> Vec<String> {
+pub(super) fn cells(line: &str) -> Vec<String> {
     let t = line.trim();
     let t = t.strip_prefix('|').unwrap_or(t);
     let (mut out, mut cur, mut esc) = (Vec::new(), String::new(), false);
@@ -241,7 +253,7 @@ fn cells(line: &str) -> Vec<String> {
     }
     out
 }
-fn is_rule(row: &[String]) -> bool {
+pub(super) fn is_rule(row: &[String]) -> bool {
     !row.is_empty() && row.iter().all(|c| c.contains('-') && c.chars().all(|x| matches!(x, '-' | ':' | ' ')))
 }
 
@@ -268,14 +280,14 @@ fn tables(text: &str) -> Vec<(Vec<Option<&'static str>>, Vec<Vec<String>>)> {
     out
 }
 
-struct Team<'a> {
-    list: Vec<Member>,
-    owner_name: &'a str,
-    pr: &'a Privacy,
+pub(super) struct Team<'a> {
+    pub(super) list: Vec<Member>,
+    pub(super) owner_name: &'a str,
+    pub(super) pr: &'a Privacy,
 }
 impl Team<'_> {
     /// The place of an AI in the list, added when it is new. The owner is a person, not one of the AIs.
-    fn at(&mut self, raw: &str) -> Option<usize> {
+    pub(super) fn at(&mut self, raw: &str) -> Option<usize> {
         let name = self.pr.clean(raw.trim().trim_matches(['*', '`', '_', '"', '«', '»', ' ']));
         let key = key_of(&name);
         let who = w::fold(&name);
@@ -298,7 +310,7 @@ impl Team<'_> {
         });
         Some(self.list.len() - 1)
     }
-    fn role(&mut self, raw: &str, role: Option<String>) {
+    pub(super) fn role(&mut self, raw: &str, role: Option<String>) {
         if let (Some(i), Some(r)) = (self.at(raw), role) {
             let r = self.pr.clean(r.trim_matches(['*', ' ']));
             if self.list[i].role.is_none() && !r.is_empty() {
@@ -345,7 +357,8 @@ fn one(id: String, m: &Mark, alone: bool, docs: &[(String, String)], main: &[&st
     let at = m.at(now);
     let mut team = Team { list: Vec::new(), owner_name, pr };
     let mut lead = Some(m.get("owner").to_string()).filter(|s| !s.is_empty());
-    let (mut level, mut project_name, mut heading) = (None, None, None);
+    let (mut level, mut heading) = (None, None);
+    let mut project_name = Some(m.get("project").to_string()).filter(|p| !p.is_empty());
     let mut lots: Vec<Lot> = Vec::new();
     let mut cut = false;
     // Several missions in the same documents: nobody can tell whose lots or team these are.
@@ -398,7 +411,7 @@ fn one(id: String, m: &Mark, alone: bool, docs: &[(String, String)], main: &[&st
                     let c = |k: &str| pr.clean_path(&col(r, k).replace('`', ""));
                     let weight = col(r, "weight").replace(',', ".").trim().parse::<f64>().ok().filter(|x| *x > 0.0 && *x <= 1000.0).map(|x| (x * 100.0).round() as u32).filter(|x| *x > 0);
                     lots.push(Lot { id: c("lot"), owners, result: c("result"), files: c("files"), depends: c("depends"), check: c("check"), phase: c("phase"), state,
-                        raw: (state == "unknown").then(|| pr.clean(&raw)), reported: false, weight,
+                        raw: (state == "unknown").then(|| pr.clean(&raw)), reported: false, weight, finished: false, part: 0,
                         paths: w::paths(&col(r, "files")), joins: w::is_join(&col(r, "result")), builds: w::is_build(&col(r, "result")) || w::is_build(&col(r, "check")) });
                 }
             }
@@ -466,19 +479,46 @@ fn one(id: String, m: &Mark, alone: bool, docs: &[(String, String)], main: &[&st
             x.note = w::blocker(lines(text)).map(|n| pr.clean(&n));
         }
     }
+    let read = docs.iter().find(|(n, _)| alone && n == "LOCKS.json").map(|(_, t)| t.as_str());
+    let no_locks = !names.iter().any(|n| n == "LOCKS.json");
+    let mut c = finish(Parts { id, at, state, team, lots, cut, locks: read, no_locks }, owner_name, pr);
+    c.title = Some(m.get("title").to_string()).filter(|t| !t.is_empty()).or(heading).map(|t| pr.clean(&t)).filter(|t| !t.is_empty());
+    c.project_name = project_name.map(|p| pr.clean(&p));
+    c.level = level;
+    c.odd = odd;
+    c
+}
+
+/// What was read, before the states of the AIs and the progress are worked out of it.
+pub(super) struct Parts<'a> {
+    pub id: String,
+    /// When the documents of the lead were last dated.
+    pub at: Option<i64>,
+    pub state: &'static str,
+    /// With what each AI says of itself (`report_state`, `report_ms`).
+    pub team: Team<'a>,
+    pub lots: Vec<Lot>,
+    pub cut: bool,
+    /// Its own `LOCKS.json`, and whether there is none.
+    pub locks: Option<&'a str>,
+    pub no_locks: bool,
+}
+
+pub(super) fn finish(p: Parts, owner_name: &str, pr: &Privacy) -> Coordination {
+    let Parts { id, at, state, mut team, mut lots, cut, locks: read, no_locks } = p;
     let mut to_check = 0;
     for i in 0..team.list.len() {
         let key = team.list[i].key.clone();
         let mine: Vec<usize> = lots.iter().enumerate().filter(|(_, l)| l.owners.contains(&key)).map(|(n, _)| n).collect();
         // Something that stops an AI is shown even when its report has no readable date: better once too often than hidden.
         // The same minute proves no order: what the lead decided on this AI (corrections asked, validated) then holds.
-        let decided = mine.iter().any(|n| lots[*n].state == "changes") || (!mine.is_empty() && mine.iter().all(|n| DONE.contains(&lots[*n].state)));
+        let decided = mine.iter().any(|n| lots[*n].state == "changes") || (!mine.is_empty() && mine.iter().all(|n| lots[*n].is_done()));
         let stops = matches!(team.list[i].report_state, Some("blocked" | "decision"));
         let newer = match team.list[i].report_ms {
             Some(r) => at.is_none_or(|t| r > t || (r == t && (stops || !decided))),
             None => stops,
         };
-        let left: Vec<usize> = mine.iter().copied().filter(|n| !DONE.contains(&lots[*n].state) && lots[*n].state != "cancelled").collect();
+        let left: Vec<usize> = mine.iter().copied().filter(|n| !lots[*n].is_done() && lots[*n].state != "cancelled").collect();
         let said = team.list[i].report_state;
         if let (true, Some(s), [n]) = (newer && s_known(said), said, left.as_slice()) {
             // A report is about one AI, not one lot: it moves the lot only when there is no doubt which one.
@@ -498,7 +538,7 @@ fn one(id: String, m: &Mark, alone: bool, docs: &[(String, String)], main: &[&st
             _ => ("unknown", "none"),
         };
         x.total = mine.iter().filter(|n| lots[**n].state != "cancelled").count();
-        x.done = mine.iter().filter(|n| DONE.contains(&lots[**n].state)).count();
+        x.done = mine.iter().filter(|n| lots[**n].is_done()).count();
         x.reviewer = !x.lead && (x.role.as_deref().is_some_and(w::is_review) || (!mine.is_empty() && mine.iter().all(|n| w::is_review(&lots[*n].result))));
         if !x.lead && matches!(said, Some("delivered" | "review")) && matches!(x.state, "delivered" | "review") && !matches!(state, "closed" | "cancelled" | "validated") {
             to_check += 1;
@@ -506,17 +546,16 @@ fn one(id: String, m: &Mark, alone: bool, docs: &[(String, String)], main: &[&st
     }
     // Lots were left out: any figure would be wrong.
     let progress = if cut { None } else { progress(&lots) };
-    let read = docs.iter().find(|(n, _)| alone && n == "LOCKS.json").map(|(_, t)| locks::parse_any(t, owner_name, pr));
-    let held_sure = read.as_ref().map_or(!names.iter().any(|n| n == "LOCKS.json"), |r| r.skipped == 0);
+    let read = read.map(|t| locks::parse_any(t, owner_name, pr));
+    let held_sure = read.as_ref().map_or(no_locks, |r| r.skipped == 0);
     let locks = read.map_or_else(Vec::new, |r| r.entries);
     let paths = |l: &[String]| l.iter().map(|p| pr.clean_path(p)).collect();
     let held = locks.iter().filter(|e| e.bad.is_none()).map(|e| Held { owner: e.owner.clone(), include: paths(&e.include), exclude: paths(&e.exclude) }).collect();
     let open = !matches!(state, "closed" | "cancelled" | "decision" | "blocked");
-    let title = Some(m.get("title").to_string()).filter(|t| !t.is_empty()).or(heading).map(|t| pr.clean(&t)).filter(|t| !t.is_empty());
     let updated_ms = team.list.iter().filter_map(|x| x.report_ms).chain(at).max();
     Coordination {
         to_close: open && (state == "validated" || progress.as_ref().is_some_and(|p| p.done == p.total)),
-        id, title, project_name: project_name.map(|p| pr.clean(&p)), level, state, updated_ms, members: team.list, lots, progress, to_check, odd, locks, held, held_sure,
+        id, title: None, project_name: None, level: None, state, updated_ms, members: team.list, lots, progress, to_check, odd: Vec::new(), locks, held, held_sure,
     }
 }
 fn s_known(s: Option<&'static str>) -> bool {
@@ -524,7 +563,7 @@ fn s_known(s: Option<&'static str>) -> bool {
 }
 
 /// Lots finished out of those that count. Unknown as soon as one state is not understood: a figure would be invented.
-fn progress(lots: &[Lot]) -> Option<Progress> {
+pub(super) fn progress(lots: &[Lot]) -> Option<Progress> {
     let kept: Vec<&Lot> = lots.iter().filter(|l| l.state != "cancelled").collect();
     if kept.is_empty() || kept.iter().any(|l| l.state == "unknown") {
         return None;
@@ -532,8 +571,8 @@ fn progress(lots: &[Lot]) -> Option<Progress> {
     let weighted = kept.iter().all(|l| l.weight.is_some());
     let of = |l: &Lot| if weighted { u64::from(l.weight.unwrap_or(0)) } else { 1 };
     let all: u64 = kept.iter().map(|l| of(l)).sum();
-    let done: u64 = kept.iter().filter(|l| DONE.contains(&l.state)).map(|l| of(l)).sum();
-    Some(Progress { done: kept.iter().filter(|l| DONE.contains(&l.state)).count(), total: kept.len(), percent: (done * 100 / all) as u32, weighted })
+    let done: u64 = kept.iter().map(|l| of(l) * if l.is_done() { 100 } else { u64::from(l.part.min(99)) }).sum();
+    Some(Progress { done: kept.iter().filter(|l| l.is_done()).count(), total: kept.len(), percent: (done / all) as u32, weighted })
 }
 
 #[cfg(test)]
@@ -702,5 +741,21 @@ mod tests {
         let from = std::time::Instant::now();
         assert_eq!(read(&[("TASKS.md", &t)])[0].lots.len(), MAX_LOTS);
         assert!(from.elapsed().as_secs() < 5);
+    }
+
+    /// The form of a new mission: one document for a simple one, and a report per partner for a standard one.
+    #[test]
+    fn one_document_holds_the_whole_mission() {
+        for head in ["| Lot | Responsable | Résultat | Fichiers | Dépend de | Contrôle | État |", "| Task | Owner | Result | Files | Depends on | Check | State |"] {
+            let m = format!("# testproject-004 | The engine\n<!-- mission id=\"testproject-004\" project=\"testproject\" status=\"in_progress\" owner=\"Claude\" title=\"The engine\" updated=\"2026-12-26T10:00+01:00\" -->\n\n{head}\n|---|---|---|---|---|---|---|\n| 1 | Codex | Engine | src/a.rs | - | tests | completed |\n| 2 | Claude | Page | ui/b.js | 1 | looks right | in_progress |\n\n## Codex\nWrite the engine.\n");
+            let c = &read(&[("MISSION.md", &m)])[0];
+            assert_eq!((c.id.as_str(), c.state, c.project_name.as_deref()), ("testproject-004", "doing", Some("testproject")));
+            assert_eq!(c.progress, Some(Progress { done: 1, total: 2, percent: 50, weighted: false }));
+            assert_eq!(c.members.iter().map(|m| (m.key.as_str(), m.lead, m.state)).collect::<Vec<_>>(), [("CLAUDE", true, "doing"), ("CODEX", false, "closed")]);
+            assert_eq!((c.lots[0].files.as_str(), c.lots[1].depends.as_str(), c.lots[1].check.as_str()), ("src/a.rs", "1", "looks right"));
+            let r = report("codex", "status=\"blocked\"", "2026-12-26T11:00+01:00", "").replace("HUB-1", "testproject-004");
+            let c = &read(&[("MISSION.md", &m), ("RETOUR-CODEX.md", &r)])[0];
+            assert_eq!((member(c, "CODEX").state, member(c, "CODEX").report.as_deref()), ("blocked", Some("RETOUR-CODEX.md")));
+        }
     }
 }

@@ -1,19 +1,28 @@
-// The window "Start a coordination": a form on the left, the first message for the lead AI on the right. It shows exactly what is
-// copied. Nothing is created or sent: the clipboard is written on the Copy click only, and never read.
+// The window "Start a coordination": the project, what has to be done, the files to work with, the team. The button "Create" adds the
+// project and its tile; the message for the lead AI is in that tile. The folder given is looked at once, for files that already make
+// several AIs work together: the owner then says what to do with them (existing.js). No file of the project is written from here.
 import { mountFace } from '../faces/catalog.js';
 import { h, icon, setText } from './dom.js';
-import { KNOWN_AIS, LEVELS, addMember, baseName, cleanPath, composeStart, levelOf, newDraft, problems, removeMember, suggestLevel } from './start.js';
+import { MAX_DIRS, MAX_FILES, addDir, choicesOf, choose, filesLeft, filesToTick, forget, hasFollowUp, isSomething, samePath, tick, tickDir } from './existing.js';
+import { KNOWN_AIS, LEVELS, addMember, baseName, cleanPath, isFullPath, levelOf, newDraft, problems, removeMember, suggestLevel } from './start.js';
+import { askOf, tooLong } from './create.js';
+
+/** The places and their documents, in one line; `here` names the folder itself. */
+export const placesText = (seen, here) => seen.places.map((p) => `${p.sub || here} (${p.files.join(', ')})`).join(' · ');
+export const rulesText = (seen, several) => seen.rules.map((r) => `${r.path} (${r.ai || several})`).join(', ');
 
 const FACE = { Claude: 'blob', Codex: 'robot', Gemini: 'ghost', Muse: 'cat' };
+/** Where the owner has to look when the app refuses: the codes of `create_coordination`. */
+const REFUSED = { missing: 'path', refused: 'path', around_denied: 'path', too_many_projects: 'path', file_gone: 'reuse', file_refused: 'reuse', file_too_big: 'reuse', file_not_text: 'reuse', dir_gone: 'reuse', dir_refused: 'reuse', dir_empty: 'reuse', dir_too_many: 'reuse', too_many: null, not_saved: null, settings_invalid: null, invalid: null, busy: null };
 let count = 0;
 
 /** Opens the window on `draft` (changed in place, so that closing loses nothing). `config`: the coordination settings, or null.
- *  Returns the <dialog>; focus goes back to `opener` when it closes. */
-export function openStart({ host, t, api, draft, config = null, lang = 'en', opener, onClose = () => {} }) {
-  const n = ++count, ids = (x) => `cbNew${n}-${x}`, tn = (k, v) => t(`coord.new.${k}`, v);
-  const options = { ownerName: config?.ownerName ?? '', root: config?.root ?? '', lang };
+ *  `onCreated({ key, id, snapshot })` once it is done. Returns the <dialog>; focus goes back to `opener` when it closes without it. */
+export function openStart({ host, t, api, draft, config = null, opener, onCreated = () => {}, onClose = () => {} }) {
+  const n = ++count, ids = (x) => `cbNew${n}-${x}`, tn = (k, v) => t(`coord.new.${k}`, v), x = (k, v) => t(`coord.ex.${k}`, v);
   const projects = (config?.projects ?? []).filter((p) => !p.private);   // the name of a private project is never offered
-  let faces = [], errorOn = null;
+  const followed = () => (config?.projects ?? []).find((p) => samePath(p.path, draft.path));
+  let faces = [], errorOn = null, busy = false, done = false;
   const button = (text, on, { cls = '', ic = null, attrs = {}, key = null } = {}) =>
     h('button', { cls: `cb-btn ${cls}`.trim(), attrs: { type: 'button', ...attrs }, dataset: key ? { fk: key } : {}, on: { click: on } }, ic ? icon(ic) : null, text);
 
@@ -21,32 +30,159 @@ export function openStart({ host, t, api, draft, config = null, lang = 'en', ope
   const input = (key, attrs = {}) => h('input', { attrs: { type: 'text', autocomplete: 'off', ...attrs }, dataset: { field: key }, on: { input: (e) => { draft[key] = e.target.value; changed(key); } } });
   const area = (key, rows, attrs = {}) => h('textarea', { attrs: { rows, ...attrs }, dataset: { field: key }, on: { input: (e) => { draft[key] = e.target.value; changed(key); } } });
   const field = (key, ctl) => h('label', { cls: 'cb-field' }, h('span', { text: tn(key) }), ctl);
+  const box = (text, on, run) => { const c = h('input', { attrs: { type: 'checkbox' }, on: { change: () => { run(c.checked); changed('box'); } } }); c.checked = on; return h('label', { cls: 'cb-check cb-new-box' }, c, h('span', { text })); };
   const name = input('name', { list: projects.length ? ids('projects') : null });
   const path = input('path', { spellcheck: 'false', placeholder: tn('pathP') });
   const what = area('what', 4, { placeholder: tn('whatP') });
   const notes = area('notes', 2), limits = area('limits', 2, { placeholder: tn('limitsP') }), checks = area('checks', 2, { placeholder: tn('checksP') });
   const all = { name, path, what, notes, limits, checks };
+  const secret = h('div');
+  /** Asked for a new project only: the settings already say it for the others. */
+  const drawSecret = () => { const on = isFullPath(cleanPath(draft.path)) && !followed(); secret.hidden = !on; if (on && !secret.firstChild) secret.append(box(tn('private'), draft.private, (v) => { draft.private = v; })); if (!on) secret.replaceChildren(); };
   // A project of the settings brings its folder along, as long as no other folder was given.
   let given = null;
   name.addEventListener('change', () => {
-    const p = projects.find((x) => x.label === name.value.trim());
-    if (p && (!cleanPath(draft.path) || draft.path === given)) { given = draft.path = path.value = p.path; changed('path'); }
+    const p = projects.find((q) => q.label === name.value.trim());
+    if (p && (!cleanPath(draft.path) || draft.path === given)) { given = draft.path = path.value = p.path; changed('path'); look(); }
   });
+  /** The project takes the name of its folder, picked or typed, until it is given another one. */
+  let called = null;
+  const nameIt = () => {
+    const at = cleanPath(draft.path);
+    if (!isFullPath(at) || (draft.name.trim() && draft.name !== called)) return;
+    called = draft.name = name.value = projects.find((p) => samePath(p.path, at))?.label ?? baseName(at);
+    changed('name');
+  };
   const pick = button(tn('pick'), async () => {
     pick.disabled = true;
     try {
       const got = await api.chooseFolder();
       if (got) {
         draft.path = path.value = got;
-        if (!draft.name.trim()) draft.name = name.value = projects.find((p) => p.path.toLowerCase() === got.toLowerCase())?.label ?? baseName(got);
+        nameIt();
         changed('path');
+        look();
       }
     } catch (_) { fail(tn('pickFail'), path); } finally { pick.disabled = false; }
   });
 
+  // ---- the files to work with
+  const old = h('div', { cls: 'cb-new-old', attrs: { role: 'group', 'aria-labelledby': ids('old'), hidden: true } });
+  const oldSaid = h('p', { cls: 'cb-hint', attrs: { role: 'status' } });
+  const say = (text) => { oldSaid.hidden = !text; setText(oldSaid, text); };
+  let lookedAt = draft.seen ? cleanPath(draft.path) : null, turn = 0, looking = Promise.resolve(), unfolded = false;
+  const look = () => { looking = Promise.all([looking, lookOnce()]); };
+  path.addEventListener('change', () => { nameIt(); look(); });
+  /** One look at the folder given. Another folder forgets what was found in the one before. */
+  async function lookOnce() {
+    const at = cleanPath(draft.path);
+    if (at === lookedAt) return;
+    const mine = ++turn;
+    lookedAt = at;
+    if (draft.seen || draft.reuse) { forget(draft); drawTeam(); changed('path'); }
+    drawOld();
+    say('');
+    if (!isFullPath(at)) { say(at ? '' : x('first')); return; }
+    say(x('looking'));
+    let seen = null, code = null;
+    try { seen = await api.look(at); } catch (e) { code = ['missing', 'refused'].includes(String(e)) ? String(e) : 'failed'; }
+    // The window was closed, or another folder was given meanwhile.
+    if (mine !== turn || cleanPath(draft.path) !== at || !d.isConnected) return;
+    say(code ? x(code) : '');
+    if (seen) { draft.seen = seen; drawOld(); changed('path'); }
+  }
+  function drawOld() {
+    const seen = draft.seen;
+    old.hidden = !seen;
+    if (!seen) { old.replaceChildren(); return; }
+    const some = isSomething(seen), asked = hasFollowUp(seen);
+    const row = (c) => {
+      const m = c.mission, place = m?.sub || x('here');
+      const text = m ? [m.id ? x('mission', { id: m.id }) : x('missionNoId', { place }), m.title, m.members?.length ? x('missionD', { state: t(`coord.b.st.${m.state}`), team: m.members.map((a) => a.name).join(', ') }) : m.state ? t(`coord.b.st.${m.state}`) : '']
+        : [x(`${c.kind}T`), null, x(`${c.kind}D`)];
+      // With nothing to go on with, new files are what happens unless the owner says otherwise.
+      const on = draft.reuse ? draft.reuse.key === c.key : !asked && c.kind === 'fresh';
+      const dot = h('input', { attrs: { type: 'radio', name: ids('reuse'), checked: on }, dataset: { field: 'reuse', fk: `reuse-${c.key}` }, on: { change: () => { choose(draft, c); drawOld(); old.querySelector(`[data-fk="${CSS.escape(`reuse-${c.key}`)}"]`)?.focus(); drawTeam(); changed('reuse'); } } });
+      return h('label', { cls: 'cb-new-oldrow' }, dot, h('span', {}, h('b', { text: text[0] }), text[1] ? h('span', { text: text[1] }) : null, h('small', { text: text[2] })));
+    };
+    // A tile whose message is written again keeps the mission it was about, even when a new look would give another one.
+    const choices = choicesOf(seen), kept = draft.reuse?.kind === 'mission' && !choices.some((c) => c.key === draft.reuse.key) ? [draft.reuse] : [];
+    const kind = draft.reuse?.kind, m = draft.reuse?.mission;
+    old.replaceChildren(...[
+      h('b', { text: x(some ? 'title' : 'titleNone'), attrs: { id: ids('old') } }),
+      seen.places.length && kind !== 'files' ? h('p', { text: x('docs', { list: placesText(seen, x('here')) }) }) : null,
+      seen.rules.length && kind !== 'files' ? h('p', { text: x('rules', { list: rulesText(seen, x('several')) }) }) : null,
+      seen.closed ? h('p', { text: x('closed', { n: seen.closed }) }) : null,
+      seen.more ? h('p', { text: x('more') }) : null,
+      h('fieldset', { cls: 'cb-new-set' }, h('legend', { text: x('ask') }), [...kept, ...choices].map(row)),
+      kind === 'files' ? files(seen) : null,
+      m ? box(x('onlyM'), draft.only, (v) => { draft.only = v; }) : null,
+      m && (m.members?.length || m.level) ? h('p', { cls: 'cb-hint', text: x('filled') }) : null,
+    ].filter(Boolean));
+  }
+  /** The owner's own files: the ones found are listed, any other can be added, a whole folder too, and no name is asked of them. */
+  function files(seen) {
+    const list = filesLeft(draft), texts = list.filter((f) => f.kind === 'text'), ticked = (f) => draft.files.some((p) => samePath(p, f.path));
+    const said = h('p', { cls: 'cb-hint', attrs: { role: 'status', hidden: true } });
+    const tell = (text) => { said.hidden = !text; setText(said, text); };
+    const item = (f) => {
+      const c = h('input', { attrs: { type: 'checkbox' }, dataset: { fk: `file-${f.path}` }, on: { change: () => {
+        if (c.checked && draft.files.length >= MAX_FILES) { c.checked = false; tell(x('tooManyFiles', { n: MAX_FILES })); return; }
+        tick(draft, f.path, c.checked); tell(''); changed('reuse');
+      } } });
+      c.checked = ticked(f);
+      return h('label', { cls: 'cb-check cb-new-box' }, c, h('span', {}, h('code', { text: f.name }), f.kind === 'rules' ? h('small', { text: ` ${x('isRules', { ai: f.ai || x('several') })}` }) : null));
+    };
+    const dir = (f) => {
+      const c = h('input', { attrs: { type: 'checkbox' }, dataset: { fk: `dir-${f.path}` }, on: { change: () => {
+        if (!tickDir(draft, f.path, c.checked)) { c.checked = false; tell(x('tooManyDirs', { n: MAX_DIRS })); return; }
+        drawOld(); changed('reuse');
+        [...old.querySelectorAll('[data-fk]')].find((e) => e.dataset.fk === `dir-${f.path}`)?.focus();
+      } } });
+      c.checked = f.on;
+      return h('label', { cls: 'cb-check cb-new-box' }, c, h('span', {}, h('code', { text: f.path }), h('small', { text: ` ${x('isDir', { n: f.n })}` })));
+    };
+    /** After a window of Windows: the form is drawn again, and what went wrong is told in it. */
+    const after = (text, key) => {
+      drawOld();
+      const now = old.querySelector('.cb-new-files [role="status"]');
+      if (now) { now.hidden = !text; setText(now, text); }
+      old.querySelector(`[data-fk="${key}"]`)?.focus();
+      changed('reuse');
+    };
+    const addWhole = button(x('addDir'), async () => {
+      addWhole.disabled = true;
+      let got = null;
+      try { got = await api.chooseDir(seen.folder); } catch (_) { tell(x('pickFilesFail')); addWhole.disabled = false; return; }
+      if (!d.isConnected || draft.seen !== seen) return;
+      if (!got) { addWhole.disabled = false; return; }
+      const text = got.state !== 'ok' ? x(`dir.${got.state}`, { name: got.path }) : addDir(draft, got) ? '' : x('tooManyDirs', { n: MAX_DIRS });
+      after(text, 'add-dir');
+    }, { ic: 'plus', key: 'add-dir' });
+    const add = button(x('addFile'), async () => {
+      add.disabled = true;
+      let got = [];
+      try { got = await api.chooseFiles(seen.folder); } catch (_) { tell(x('pickFilesFail')); add.disabled = false; return; }
+      if (!d.isConnected || draft.seen !== seen) return;
+      const ok = got.filter((f) => f.state === 'ok'), bad = got.filter((f) => f.state !== 'ok');
+      let full = false;
+      for (const f of ok) {
+        if (!filesToTick(seen, draft.added).some((o) => samePath(o.path, f.path))) draft.added.push(f.path);
+        if (draft.files.some((p) => samePath(p, f.path))) continue;
+        if (draft.files.length < MAX_FILES) tick(draft, f.path, true); else full = true;
+      }
+      unfolded ||= ok.some((f) => texts.some((o) => samePath(o.path, f.path)));
+      after([...bad.map((f) => x(`file.${f.state}`, { name: baseName(f.path) })), full ? x('tooManyFiles', { n: MAX_FILES }) : null].filter(Boolean).join(' '), 'add-file');
+    }, { ic: 'plus', key: 'add-file' });
+    return h('fieldset', { cls: 'cb-new-set cb-new-files' }, h('legend', { text: x('yours') }), h('p', { cls: 'cb-hint', text: x('yoursHint') }),
+      draft.dirs.map(dir), list.filter((f) => f.kind !== 'text').map(item),
+      texts.length ? h('details', { attrs: { open: unfolded || texts.some(ticked) }, on: { toggle: (e) => { unfolded = e.target.open; } } }, h('summary', { text: x('texts', { n: texts.length }) }), h('div', { cls: 'cb-new-texts' }, texts.map(item))) : null,
+      h('div', { cls: 'cb-btnrow' }, add, addWhole), said, box(x('only'), draft.only, (v) => { draft.only = v; }));
+  }
+
   // ---- team
   const rows = h('div', { cls: 'cb-new-team' });
-  const adds = h('div', { cls: 'cb-new-adds' }, KNOWN_AIS.map((x) => button(x, () => { addMember(draft, x); drawTeam(); changed('team'); }, { ic: 'plus', attrs: { 'aria-label': tn('add', { name: x }) } })),
+  const adds = h('div', { cls: 'cb-new-adds' }, KNOWN_AIS.map((a) => button(a, () => { addMember(draft, a); drawTeam(); changed('team'); }, { ic: 'plus', attrs: { 'aria-label': tn('add', { name: a }) } })),
     button(tn('addOther'), () => { addMember(draft); drawTeam(); changed('team'); rows.querySelector('.cb-new-ai:last-child .cb-new-name')?.focus(); }, { ic: 'plus' }));
   const shown = (m) => m.name.trim() || tn('unnamed');
   function drawTeam(focus = null) {
@@ -72,70 +208,76 @@ export function openStart({ host, t, api, draft, config = null, lang = 'en', ope
   // ---- level
   const why = h('p', { cls: 'cb-hint', attrs: { 'aria-live': 'polite' } });
   const levels = Object.fromEntries(LEVELS.map((l) => {
-    const tag = h('em', { text: tn('suggested') });
-    return [l, { tag, el: h('button', { cls: 'cb-new-lv', attrs: { type: 'button' }, on: { click: () => { draft.level = l; changed('level'); } } }, h('b', {}, tn(`lv.${l}`), tag), h('span', { text: tn(`lv.${l}T`) }), h('small', { text: tn(`lv.${l}D`) })) }];
+    const tag = h('em', { text: tn('suggested') }), docs = h('small');
+    return [l, { tag, docs, el: h('button', { cls: 'cb-new-lv', attrs: { type: 'button' }, on: { click: () => { draft.level = l; changed('level'); } } }, h('b', {}, tn(`lv.${l}`), tag), h('span', { text: tn(`lv.${l}T`) }), docs) }];
   }));
 
-  // ---- message
-  const preview = h('textarea', { attrs: { spellcheck: 'false', 'aria-describedby': ids('hint') }, on: { input: () => { draft.text = preview.value; clearError(); showEdited(); } } });
-  const title = h('h3', { attrs: { id: ids('msg') } });
-  preview.setAttribute('aria-labelledby', ids('msg'));
-  const edited = h('p', { cls: 'cb-new-edited', attrs: { role: 'status' } }, h('span', { text: tn('edited') }), button(tn('redo'), () => { draft.text = null; changed(null); preview.focus(); }));
-  const showEdited = () => { edited.hidden = draft.text == null; };
+  // ---- what is said at the bottom of the window: a toast of the page stays behind a modal window
   const error = h('p', { cls: 'cb-error', attrs: { role: 'alert', id: ids('error'), hidden: true } });
-  // Said in the window itself: a toast of the page stays behind a modal window.
-  const said = h('p', { cls: 'cb-hint cb-new-kept', text: tn('kept'), attrs: { role: 'status' } });
-  const fieldOf = (key) => form.querySelector(`[data-field="${key}"]`) ?? adds.querySelector('button');
+  const said = h('p', { cls: 'cb-hint cb-new-kept', text: tn(draft.edit ? 'keptEdit' : 'kept') });
+  const fieldOf = (key) => form.querySelector(`[data-field="${key}"]:checked`) ?? form.querySelector(`[data-field="${key}"]`) ?? (key === 'team' ? adds.querySelector('button') : null);
   function fail(text, at) {
     clearError();
     error.hidden = false; setText(error, text);
     if (at) { errorOn = at; at.setAttribute('aria-invalid', 'true'); at.setAttribute('aria-describedby', ids('error')); at.focus(); }
   }
-  function clearError() { setText(said, tn('kept')); said.classList.remove('is-ok'); error.hidden = true; setText(error, ''); errorOn?.removeAttribute('aria-invalid'); errorOn?.removeAttribute('aria-describedby'); errorOn = null; }
+  function clearError() { error.hidden = true; setText(error, ''); errorOn?.removeAttribute('aria-invalid'); errorOn?.removeAttribute('aria-describedby'); errorOn = null; }
 
   function changed(from) {
-    const { level, why: reason } = suggestLevel(draft), chosen = levelOf(draft);
-    for (const l of LEVELS) { levels[l].el.setAttribute('aria-pressed', String(l === chosen)); levels[l].el.classList.toggle('is-on', l === chosen); levels[l].tag.hidden = l !== level; }
-    setText(why, tn(`why.${reason}`));
-    const lead = draft.team.find((m) => m.id === draft.lead);
-    setText(title, tn('preview', { name: shown(lead) }));
-    if (from) clearError();
-    showEdited();
-    const text = draft.text ?? composeStart(draft, options);
-    if (preview.value !== text) { const top = preview.scrollTop; preview.value = text; preview.scrollTop = top; }
-  }
-  function fill() { for (const [k, e] of Object.entries(all)) e.value = draft[k]; drawTeam(); clearError(); changed(null); }
-
-  async function copy() {
-    // A message the user rewrote is copied as it is: it no longer comes from the form.
-    const [bad] = draft.text == null ? problems(draft) : [];
-    if (bad) { fail(tn(bad.key), fieldOf(bad.field)); return; }
-    clearError();
-    let ok = false;
-    try { await navigator.clipboard.writeText(preview.value); ok = true; } catch (_) {
-      preview.focus(); preview.select();
-      try { ok = document.execCommand('copy'); } catch (__) { ok = false; }
+    const { level, why: reason } = suggestLevel(draft), chosen = levelOf(draft), mine = ['files', 'mission'].includes(draft.reuse?.kind);
+    for (const l of LEVELS) {
+      const v = levels[l];
+      v.el.setAttribute('aria-pressed', String(l === chosen)); v.el.classList.toggle('is-on', l === chosen); v.tag.hidden = l !== level;
+      // The number of documents follows the level only when new ones are created.
+      setText(v.docs, mine ? '' : tn(`lv.${l}D`)); v.docs.hidden = mine;
     }
-    if (ok) { setText(said, tn('copied', { name: shown(draft.team.find((m) => m.id === draft.lead)) })); said.classList.add('is-ok'); }
-    else { fail(t('coord.ho.copyFail')); preview.focus(); preview.select(); }
+    setText(why, tn(`why.${reason}`));
+    drawSecret();
+    if (from) clearError();
+  }
+  function fill() { for (const [k, e] of Object.entries(all)) e.value = draft[k]; drawOld(); drawTeam(); clearError(); changed(null); }
+
+  async function create() {
+    if (busy) return;
+    busy = true; go.disabled = true;
+    try {
+      // A folder typed just before: what it has is known first.
+      look();
+      await looking;
+      if (!d.isConnected) return;
+      const [bad] = problems(draft);
+      if (bad) { go.disabled = false; fail(tn(bad.key), fieldOf(bad.field)); return; }
+      if (tooLong(draft)) { go.disabled = false; fail(tn('tooLong'), what); return; }
+      clearError();
+      const made = await api.create(askOf(draft, { root: config?.root ?? '' }));
+      done = true;
+      if (d.isConnected) d.close();
+      onCreated(made);
+    } catch (e) {
+      const code = Object.hasOwn(REFUSED, String(e)) ? String(e) : 'busy';
+      go.disabled = false;
+      if (d.isConnected) fail(tn(`err.${code}`), REFUSED[code] && fieldOf(REFUSED[code]));
+    } finally { busy = false; go.disabled = false; }
   }
 
   // ---- window
+  const go = button(tn(draft.edit ? 'save' : 'create'), create, { cls: 'is-accent', key: 'create' });
   const form = h('div', { cls: 'cb-new-form' },
     field('name', name), projects.length ? h('datalist', { attrs: { id: ids('projects') } }, projects.map((p) => h('option', { attrs: { value: p.label } }))) : null,
-    h('div', { cls: 'cb-new-path' }, field('path', path), pick), field('what', what),
+    h('div', { cls: 'cb-new-path' }, field('path', path), pick), secret, oldSaid, old, field('what', what),
     h('fieldset', { cls: 'cb-new-set' }, h('legend', { text: tn('team') }), h('p', { cls: 'cb-hint', text: tn('teamHint') }), rows, adds),
     h('fieldset', { cls: 'cb-new-set' }, h('legend', { text: tn('level') }), h('div', { cls: 'cb-new-lvs' }, LEVELS.map((l) => levels[l].el)), why),
     h('details', { attrs: { open: !!(draft.notes || draft.limits || draft.checks) } }, h('summary', { text: tn('more') }), field('notes', notes), field('limits', limits), field('checks', checks)));
-  const d = h('dialog', { cls: 'cb-dialog cb-new', attrs: { 'aria-labelledby': ids('title') }, on: { close: () => { for (const f of faces) f.dispose(); d.remove(); onClose(); opener?.focus?.(); } } },
-    h('header', {}, h('h2', { text: tn('title'), attrs: { id: ids('title') } }), button('', () => d.close(), { ic: 'cross', cls: 'cb-iconbtn', attrs: { 'aria-label': t('coord.close') } })),
-    h('div', { cls: 'cb-new-grid' }, form,
-      h('section', { cls: 'cb-new-prev' }, title, h('p', { cls: 'cb-hint', text: tn('previewHint'), attrs: { id: ids('hint') } }), edited, preview)),
+  const d = h('dialog', { cls: 'cb-dialog cb-new', attrs: { 'aria-labelledby': ids('title') }, on: { close: () => { for (const f of faces) f.dispose(); d.remove(); onClose(); if (!done) opener?.focus?.(); } } },
+    h('header', {}, h('h2', { text: draft.edit ? tn('titleEdit', { id: draft.edit.id }) : tn('title'), attrs: { id: ids('title') } }), button('', () => d.close(), { ic: 'cross', cls: 'cb-iconbtn', attrs: { 'aria-label': t('coord.close') } })),
+    h('p', { cls: 'cb-hint cb-new-intro', text: tn('intro') }), form,
     h('footer', {}, error, said, button(tn('cancel'), () => d.close()),
-      button(tn('reset'), () => { Object.assign(draft, newDraft()); given = null; fill(); name.focus(); }), button(tn('copy'), copy, { cls: 'is-accent' })));
+      draft.edit ? null : button(tn('reset'), () => { Object.assign(draft, newDraft()); given = null; lookedAt = ''; turn++; unfolded = false; secret.replaceChildren(); say(x('first')); fill(); name.focus(); }), go));
   host.append(d);
+  say(cleanPath(draft.path) ? '' : x('first'));
   fill();
   d.showModal();
+  look();
   name.focus();
   return d;
 }

@@ -148,6 +148,22 @@ pub fn id_at_start(s: &str) -> Option<String> {
     w().id.find(bound(s)).filter(|m| m.start() == 0).map(|m| m.as_str().to_string())
 }
 
+/// A whole mission id, of either form: `ATL-10.2 A`, or `atlas-004` as the app gives them.
+pub fn is_id(s: &str) -> bool {
+    id_at_start(s).is_some_and(|x| x == s) || super::made::split_id(s).is_some()
+}
+
+/// The ids of a list, of either form.
+pub fn all_ids(s: &str) -> Vec<String> {
+    let mut out = mission_ids(s);
+    for x in bound(s).split([',', ';', ' ']).map(str::trim).filter(|x| super::made::split_id(x).is_some()) {
+        if !out.iter().any(|o| o == x) {
+            out.push(x.to_string());
+        }
+    }
+    out
+}
+
 pub fn first_id(s: &str) -> Option<String> {
     w().id.find(bound(s)).map(|m| m.as_str().to_string())
 }

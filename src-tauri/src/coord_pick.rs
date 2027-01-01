@@ -1,5 +1,5 @@
-//! Windows' own "Select folder" window, for the form "Start a coordination" (`ui/coordination/start-dialog.js`). It gives the path
-//! the user picked and nothing else: the folder is neither read nor kept, and nothing is written.
+//! Windows' own "Select folder" and "Open" windows, for the form "Start a coordination" (`ui/coordination/start-dialog.js`). They give
+//! the paths the user picked and nothing else: nothing is read or kept here, and nothing is written.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, Manager};
@@ -19,10 +19,30 @@ impl Drop for Turn {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum What {
+    Folder,
+    Files,
+}
+
 /// The folder picked by the user, `None` when they gave up (or when the window is open already).
 #[tauri::command]
 pub async fn choose_project_folder(app: AppHandle) -> Result<Option<String>, String> {
-    let Some(turn) = Turn::take() else { return Ok(None) };
+    choose_folder(app, None).await
+}
+
+/// The same, for a folder of theirs to follow. `start`: the folder the window opens in.
+pub async fn choose_folder(app: AppHandle, start: Option<String>) -> Result<Option<String>, String> {
+    Ok(ask(app, What::Folder, start).await?.into_iter().next())
+}
+
+/// The files picked by the user, none when they gave up.
+pub async fn choose_files(app: AppHandle, start: Option<String>) -> Result<Vec<String>, String> {
+    ask(app, What::Files, start).await
+}
+
+async fn ask(app: AppHandle, what: What, start: Option<String>) -> Result<Vec<String>, String> {
+    let Some(turn) = Turn::take() else { return Ok(Vec::new()) };
     #[cfg(windows)]
     let owner = app.get_webview_window("full").and_then(|w| w.hwnd().ok()).map_or(0, |h| h.0 as isize);
     #[cfg(not(windows))]
@@ -30,31 +50,44 @@ pub async fn choose_project_folder(app: AppHandle) -> Result<Option<String>, Str
     tauri::async_runtime::spawn_blocking(move || {
         let _turn = turn;
         // A thread of its own: the window needs a COM apartment, which must not stay on a thread of the pool.
-        std::thread::spawn(move || pick(owner)).join().map_err(|_| "failed".to_string())?
+        std::thread::spawn(move || pick(owner, what, start)).join().map_err(|_| "failed".to_string())?
     })
     .await
     .map_err(|_| "failed".to_string())?
 }
 
 #[cfg(windows)]
-fn pick(owner: isize) -> Result<Option<String>, String> {
+fn pick(owner: isize, what: What, start: Option<String>) -> Result<Vec<String>, String> {
+    use windows::core::HSTRING;
     use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
     use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
-    use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, FOS_DONTADDTORECENT, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, SIGDN_FILESYSPATH};
+    use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, FOS_ALLOWMULTISELECT, FOS_DONTADDTORECENT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, SIGDN_FILESYSPATH};
 
-    fn show(owner: isize) -> windows::core::Result<Option<String>> {
-        // SAFETY: COM is started on this thread by the caller; the text given by Windows is copied, then freed once.
+    fn show(owner: isize, what: What, start: Option<String>) -> windows::core::Result<Vec<String>> {
+        // SAFETY: COM is started on this thread by the caller; each text given by Windows is copied, then freed once.
         unsafe {
             let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
-            dialog.SetOptions(dialog.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT)?;
+            let kind = if what == What::Files { FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST } else { FOS_PICKFOLDERS };
+            dialog.SetOptions(dialog.GetOptions()? | kind | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_DONTADDTORECENT)?;
+            if let Some(at) = start.filter(|f| !f.trim().is_empty()) {
+                // A folder that is not there only means that the window opens where Windows wants.
+                if let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(at.trim().replace('/', "\\")), None) {
+                    let _ = dialog.SetFolder(&item);
+                }
+            }
             match dialog.Show((owner != 0).then_some(HWND(owner as *mut _))) {
-                Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => return Ok(None),
+                Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => return Ok(Vec::new()),
                 r => r?,
             }
-            let raw = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
-            let path = raw.to_string();
-            CoTaskMemFree(Some(raw.0 as *const _));
-            Ok(path.ok())
+            let all = dialog.GetResults()?;
+            let mut out = Vec::new();
+            for i in 0..all.GetCount()?.min(50) {
+                let raw = all.GetItemAt(i)?.GetDisplayName(SIGDN_FILESYSPATH)?;
+                let path = raw.to_string();
+                CoTaskMemFree(Some(raw.0 as *const _));
+                out.extend(path.ok());
+            }
+            Ok(out)
         }
     }
     // SAFETY: started and ended on this same thread, which was made for this window.
@@ -63,14 +96,14 @@ fn pick(owner: isize) -> Result<Option<String>, String> {
             return Err("failed".into());
         }
     }
-    let picked = show(owner).map_err(|_| "failed".to_string());
+    let picked = show(owner, what, start).map_err(|_| "failed".to_string());
     // SAFETY: as above; every COM object of `show` is released.
     unsafe { CoUninitialize() };
     picked
 }
 
 #[cfg(not(windows))]
-fn pick(_owner: isize) -> Result<Option<String>, String> {
+fn pick(_owner: isize, _what: What, _start: Option<String>) -> Result<Vec<String>, String> {
     Err("failed".into())
 }
 

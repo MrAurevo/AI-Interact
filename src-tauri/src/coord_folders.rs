@@ -5,6 +5,7 @@
 //! The meaning of the documents is in `memcore_core::coord::folder`.
 use super::*;
 use memcore_core::coord::folder::Coordination;
+use memcore_core::coord::made::project_of;
 use memcore_core::coord::privacy::Found;
 
 pub const FOLDER: &str = "AI-Coordination";
@@ -19,10 +20,16 @@ const EXPOSED_EVERY_MS: i64 = 60_000;
 #[serde(rename_all = "camelCase")]
 pub struct FileDto {
     pub name: String,
-    /// ok | too_big | unreadable | invalid | waiting
+    /// ok | too_big | unreadable | invalid | waiting | missing (one the user chose, and that is gone). For a whole folder the user
+    /// chose: missing | unreadable | empty (no text in it) | more (only its newest texts are followed)
     pub state: &'static str,
     pub size: u64,
     pub ms: i64,
+    /// The user's own files only: where it is (they may be anywhere), and for a text found in a whole folder, whether it names the mission.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub about: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -31,7 +38,7 @@ pub struct FolderDto {
     /// What the page sends back to name this folder: never a path.
     pub key: String,
     pub project: Option<String>,
-    /// Where `sub` starts: `project` (its folder) or `coordination` (the root).
+    /// Where `sub` starts: `project` (its folder) or `coordination` (the root); `files`: the files the user chose (`coord_made.rs`).
     pub base: &'static str,
     pub sub: String,
     pub files: Vec<FileDto>,
@@ -69,6 +76,15 @@ pub(super) struct Spot {
     /// The mission of the documents, and whether they are in a project (or in the root).
     pub id: String,
     pub project: bool,
+    /// The files the user chose. `None`: the documents of `dir`.
+    pub own: Option<OwnFiles>,
+}
+#[derive(Debug, Clone)]
+pub(super) struct OwnFiles {
+    /// By the name shown.
+    pub files: HashMap<String, PathBuf>,
+    /// The folders followed whole.
+    pub dirs: Vec<PathBuf>,
 }
 pub(super) type Spots = HashMap<String, Spot>;
 
@@ -95,6 +111,7 @@ pub(super) struct Folders {
     pub list: Vec<FolderDto>,
     pub places: Vec<PlaceDto>,
     pub spots: Spots,
+    pub own: HashMap<String, super::made::OwnKnown>,
 }
 
 /// The expected files and the folders of `dir`. On Windows the sizes and dates come with the listing: no file is opened.
@@ -219,12 +236,9 @@ impl Folders {
                 let sub = dir.strip_prefix(&base).unwrap_or(Path::new("")).to_string_lossy().into_owned();
                 for info in &known.parsed {
                     let key = format!("{:016x}", hash_of(0, format!("{}\0{}\0{}", id.as_deref().unwrap_or(""), sub.to_lowercase(), info.id).as_bytes()));
-                    // A mission kept in the root belongs to the project whose prefix its number has, or that it names.
-                    let owner = id.clone().or_else(|| {
-                        let prefix = info.id.split('-').next().unwrap_or("");
-                        s.projects.iter().find(|p| p.prefixes.iter().any(|x| x == prefix)).or_else(|| info.project_name.as_deref().and_then(|n| project_named(&s.projects, n))).map(|p| p.id.clone())
-                    });
-                    spots.insert(key.clone(), Spot { base: base.clone(), dir: dir.clone(), id: info.id.clone(), project: id.is_some() });
+                    // A mission kept in the root belongs to the project it names, or else to the only one its identifier points to.
+                    let owner = id.clone().or_else(|| project_of(&s.projects, &info.id, info.project_name.as_deref()).map(|p| p.id.clone()));
+                    spots.insert(key.clone(), Spot { base: base.clone(), dir: dir.clone(), id: info.id.clone(), project: id.is_some(), own: None });
                     list.push(FolderDto { key, project: owner, base: if id.is_some() { "project" } else { "coordination" }, sub: sub.clone(), files: known.files.clone(), info: info.clone() });
                 }
                 self.known.insert(dir, known);
@@ -268,7 +282,7 @@ pub(super) fn look(dir: &Path, sig: Sig, old: Option<&Known>, s: &Settings, pr: 
             } else if *size > MAX_DOC {
                 state = "too_big";
             }
-            FileDto { name: name.clone(), state, size: *size, ms: *ms }
+            FileDto { name: name.clone(), state, size: *size, ms: *ms, path: None, about: None }
         })
         .collect();
     let names: Vec<String> = sig.iter().map(|f| f.0.clone()).collect();
@@ -290,10 +304,19 @@ impl Coord {
             let st = self.0.st();
             (st.spots.get(key).cloned().ok_or("gone")?, st.settings.clone())
         };
+        let denied = denied_comps(&settings.denied);
+        if let Some(own) = spot.own.as_ref().filter(|_| settings.enabled) {
+            // Only the files the user chose, by the names shown, or the ones of a folder they chose whole.
+            let (at, ok) = match (name, own.dirs.first()) {
+                (Some(n), _) => own.files.get(n).map(|f| (f, super::made::allowed(f, &denied))).ok_or("refused")?,
+                (None, Some(d)) => (d, super::made::allowed_dir(d, &denied)),
+                (None, None) => own.files.values().min().map(|f| (f, super::made::allowed(f, &denied))).ok_or("gone")?,
+            };
+            return if ok { Ok((at.clone(), settings)) } else if at.exists() { Err("refused") } else { Err("gone") };
+        }
         if !settings.enabled || name.is_some_and(|n| !folder::is_expected(n)) {
             return Err("refused");
         }
-        let denied = denied_comps(&settings.denied);
         if !spot.dir.is_dir() {
             return Err("gone");
         }
@@ -314,8 +337,8 @@ impl Coord {
             DocErr::Unreadable | DocErr::Waiting => "busy",
             DocErr::Invalid => "refused",
         })?;
-        let text = String::from_utf8_lossy(&got.bytes).trim_start_matches('\u{feff}').to_string();
-        let found = Privacy::new(&private_words(&settings)).found(&text);
+        let text = memcore_core::coord::own::decode(&got.bytes);
+        let found = self.0.privacy(&settings).found(&text);
         Ok(DocText { name: name.to_string(), text, found })
     }
 

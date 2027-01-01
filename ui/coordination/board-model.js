@@ -1,4 +1,5 @@
-// The cards of the Coordination view: one per mission, from the coordination folders and from the missions declared in the root.
+// The cards of the Coordination view: one per mission, from the coordination folders, from the missions declared in the root, and from
+// what the button "Create" just prepared (`snap.made`), whose tile is there before any document is written.
 // Pure (no DOM), tested by tests/js/coordination-board.test.mjs. What the documents do not say stays unknown: no percentage, no
 // presence and no reading is ever supposed. A message is proposed only when the document it names was in the last listing.
 import { frameOf } from './frame-en.js';
@@ -6,14 +7,14 @@ import { groupOf, personOf, projectOf, topicOf, val } from './model.js';
 import { baseName, fileName } from './start.js';
 import { alertsOf } from './alerts-model.js';
 
-export const STATES = ['decision', 'blocked', 'changes', 'doing', 'accepted', 'review', 'delivered', 'assigned', 'waiting', 'unknown', 'validated', 'closed', 'cancelled'];
+export const STATES = ['ready', 'decision', 'blocked', 'changes', 'doing', 'accepted', 'review', 'delivered', 'assigned', 'waiting', 'unknown', 'validated', 'closed', 'cancelled'];
 export const FILTERS = ['open', 'decision', 'reports', 'check', 'blocked', 'closed', 'all'];
 export const LEVELS = ['simple', 'standard', 'advanced'];
 const CLOSED = new Set(['closed', 'cancelled']);
 const FINISHED = new Set(['validated', 'closed', 'cancelled']);
 const HANDED = new Set(['delivered', 'review', 'validated', 'closed']);
 const OF_STATUS = { in_progress: 'doing', blocked: 'blocked', waiting_review: 'review', waiting_approval: 'decision', ready: 'assigned', planned: 'waiting', completed: 'closed', cancelled: 'cancelled' };
-export const TONE = { decision: 'own', blocked: 'bad', changes: 'warn', review: 'warn', delivered: 'ok', validated: 'ok', closed: 'ok', unknown: 'warn' };
+export const TONE = { ready: 'go', decision: 'own', blocked: 'bad', changes: 'warn', review: 'warn', delivered: 'ok', validated: 'ok', closed: 'ok', unknown: 'warn' };
 
 const norm = (s) => String(s ?? '').trim().toLowerCase();
 export const join = (...parts) => parts.filter(Boolean).map((p, i) => (i ? String(p).replace(/^[\\/]+/, '') : String(p)).replace(/[\\/]+$/, '')).join(String(parts.find(Boolean) ?? '').startsWith('/') ? '/' : '\\');
@@ -31,8 +32,10 @@ export function presenceOf(name, project, snap) {
   return project && (a.projects ?? []).includes(project) ? 'here' : 'elsewhere';
 }
 
-/** The folder of a coordination, in full: put together from the settings, the snapshot gives no path. */
+/** The folder of a coordination, in full: put together from the settings, the snapshot gives no path. With files of the owner's own, it
+ *  is the folder of the project: the files may be anywhere. */
 export function folderPath(f, snap) {
+  if (f.base === 'files') return (snap?.made ?? []).find((m) => m.key === f.key)?.folder ?? null;
   const from = f.base === 'project' ? (snap?.config?.projects ?? []).find((p) => p.id === f.project)?.path : snap?.config?.root;
   return from ? join(from, f.sub) : null;
 }
@@ -42,6 +45,8 @@ function ofFolder(f, snap) {
   return {
     key: `f:${f.key}`, docs: f.key, id: f.id, project: p?.id ?? null, private: !!p?.private, projectName: p ? p.label : f.projectName ?? null, title: f.title, level: f.level, state: f.state, updatedMs: f.updatedMs ?? null,
     members: f.members ?? [], lots: f.lots ?? [], progress: f.progress ?? null, toClose: !!f.toClose, toCheck: f.toCheck ?? 0, files: f.files ?? [], held: f.held ?? [], heldSure: f.heldSure !== false, folder: folderPath(f, snap), mission: null,
+    // Files of the owner's own are followed as they are, each with its full path.
+    own: f.base === 'files', made: null,
   };
 }
 
@@ -55,23 +60,56 @@ function ofMission(m, snap) {
   return {
     key: `m:${m.id}`, docs: null, id: m.id, project: p?.id ?? null, private: !!p?.private, projectName: p ? p.label : val(m.project), title: val(topicOf(m)), level: null, state, updatedMs: Number.isNaN(at) ? null : at,
     members: isAI ? [{ key: fileName(name), name, role: null, lead: false, reviewer: false, state, from: 'mission', done: 0, total: 0, mission: null, report: null, resume: null, replaces: null, reportState: null, reportMs: null, rev: null, note: null }] : [],
-    lots: [], progress: null, toClose: false, toCheck: 0, files: [], folder: null, mission: m.id,
+    lots: [], progress: null, toClose: false, toCheck: 0, files: [], folder: null, mission: m.id, own: false, made: null,
   };
 }
+
+/** `text` without these names and paths, however they are typed: `D:\\Work`, `d:/work/`. */
+export function hide(text, secrets) {
+  const all = [...new Set(secrets.filter((s) => typeof s === 'string').map((s) => s.trim().replace(/[\\/]+$/, '')).filter((s) => s.length > 1))].sort((a, b) => b.length - a.length);
+  const any = all.map((s) => s.split(/[\\/]+/).map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[\\\\/]+'));
+  return any.length ? text.replace(new RegExp(any.join('|'), 'gi'), '[…]') : text;
+}
+
+/** What an identifier given by the app says of a private project: `secret-004`, when it was made private later. */
+const told = (c) => { const base = c.private ? /^(.+)-\d{3,4}$/.exec(c.id ?? '')?.[1] : null; return base && (c.made || base === c.project) && !/^private(-\d+)?$/.test(base) ? base : null; };
+export const idOf = (c) => (told(c) ? `[…]${c.id.slice(told(c).length)}` : c.id);
+/** A text of a card of a private project, without its name and its folders. */
+export const shielded = (c, text, label) => (c.private ? hide(text, [...(c.own ? c.files.map((f) => pathIn(c, f.name).replace(/[\\/][^\\/]*$/, '')) : []), ...(c.made?.dirs ?? []), c.folder, c.made?.folder, c.made?.draft?.path, c.made?.draft?.name, c.made?.draft?.seen?.folder, label, told(c)]) : text);
+
+/** A coordination created here whose documents are not written yet: everything is known from the form. */
+function ofMade(m, snap) {
+  const p = (snap?.config?.projects ?? []).find((x) => x.id === m.project) ?? null;
+  return {
+    key: `c:${m.key}`, docs: null, id: m.id, project: p?.id ?? null, private: p ? !!p.private : !!m.private, projectName: p ? p.label : baseName(m.folder) || null, title: m.title || null, level: m.level || null, state: 'ready', updatedMs: m.createdMs || null,
+    members: (m.members ?? []).map((x) => ({ key: fileName(x.name), name: x.name, role: x.role || null, lead: !!x.lead, reviewer: false, state: 'waiting', from: 'app', done: 0, total: 0, mission: null, report: null, resume: null, replaces: null, reportState: null, reportMs: null, rev: null, note: null })),
+    lots: [], progress: null, toClose: false, toCheck: 0, files: [], folder: null, mission: null, own: false, made: m,
+  };
+}
+/** The card a coordination created here turned into, once its documents were found. */
+const isOf = (c, m) => c.docs === m.key || (norm(c.id) === norm(m.id) && (!c.project || !m.project || c.project === m.project));
 
 const waits = (c) => !CLOSED.has(c.state) && (c.state === 'decision' || c.members.some((m) => m.state === 'decision') || c.lots.some((l) => l.state === 'decision'));
 const stuck = (c) => !CLOSED.has(c.state) && (c.state === 'blocked' || c.members.some((m) => m.state === 'blocked') || c.lots.some((l) => l.state === 'blocked'));
 const odd = (c) => !CLOSED.has(c.state) && (c.toClose || c.state === 'unknown');
-const RANK = (c) => (waits(c) ? 0 : stuck(c) ? 1 : CLOSED.has(c.state) ? 4 : c.state === 'waiting' ? 3 : 2);
+const RANK = (c) => (waits(c) ? 0 : c.state === 'ready' ? 1 : stuck(c) ? 2 : CLOSED.has(c.state) ? 5 : c.state === 'waiting' ? 4 : 3);
 
 /** Every card, what waits for the owner first, then the newest. A mission that has its own folder is shown once, from there. */
 export function cardsOf(snap) {
   const folders = (snap?.folders ?? []).map((f) => ofFolder(f, snap));
   const missions = (snap?.missions ?? []).map((m) => ofMission(m, snap))
     .filter((c) => !folders.some((f) => norm(f.id) === norm(c.id) && (!c.project || !f.project || f.project === c.project)));
+  const all = [...folders, ...missions];
+  for (const m of snap?.made ?? []) {
+    const c = all.find((x) => x.docs === m.key) ?? all.find((x) => !x.made && isOf(x, m));
+    // A private project that left the settings stays private.
+    if (c) Object.assign(c, { made: m, level: c.level ?? (m.level || null), title: c.title ?? (m.title || null), private: c.private || (!c.project && !!m.private) });
+    // Started, then its documents were deleted: it is over, not "ready" again.
+    else if (!m.found) all.push(ofMade(m, snap));
+  }
   // A report the owner said they looked at is no longer counted. Without alerts in the snapshot, the documents alone tell.
   const toCheck = (c) => (snap?.alerts && c.docs ? alertsOf(c, snap).filter((a) => a.kind === 'report' && !a.seen).length : c.toCheck);
-  return [...folders, ...missions].map((c) => ({ ...c, toCheck: toCheck(c) })).map((c) => ({ ...c, waits: waits(c), stuck: stuck(c), odd: odd(c), closed: CLOSED.has(c.state) }))
+  return all.map((c) => ({ ...c, toCheck: toCheck(c) })).map((c) => ({ ...c, waits: waits(c), stuck: stuck(c), odd: odd(c), closed: CLOSED.has(c.state) }))
     .sort((a, b) => RANK(a) - RANK(b) || (b.updatedMs ?? 0) - (a.updatedMs ?? 0) || String(a.id).localeCompare(String(b.id), 'en', { numeric: true }));
 }
 
@@ -93,17 +131,35 @@ export function aisOf(cards) {
   return [...out].sort((a, b) => a[1].localeCompare(b[1]));
 }
 
+/** The message for the lead is still to be given: no document says that it was. */
+export const isDue = (card) => !!card.made && !card.closed && (card.state === 'ready' || (card.made.createdMs ?? 0) > (card.updatedMs ?? 0));
+
 const has = (card, name) => !!name && card.files.some((f) => f.name === name);
+/** The files of the owner that are for this mission: the ones chosen one by one, and in a whole folder those that name it (`about`). */
+const ofOwner = (card) => card.files.filter((f) => f.state === 'ok' && f.about !== false);
+/** The documents everybody shares: the files of the owner (all of a folder until one names the mission), or the one document of a small mission. */
+export const commonDocs = (card) => {
+  if (!card.own) return has(card, 'MISSION.md') ? ['MISSION.md'] : [];
+  const mine = ofOwner(card);
+  return (mine.length ? mine : card.files.filter((f) => f.state === 'ok')).map((f) => f.name);
+};
+/** Where to read them, for a message: a folder is named whole rather than each of its files. */
+export const commonPaths = (card) => (card.own && !ofOwner(card).length && card.made?.dirs?.length ? card.made.dirs : commonDocs(card).map((n) => pathIn(card, n)));
+/** The full path of a document of a card. */
+export const pathIn = (card, name) => (card.own && card.files.find((f) => f.name === name)?.path) || join(card.folder, name);
 
 /** The short messages of a card: `{ kind, to, doc, text, now }`. `to` is null when it is up to the owner to choose who takes over.
  *  `lang`: the language of the app. `now`: the documents say this one is due; the others stay available. Closed missions only keep their result. */
 export function messagesOf(card, lang = 'en') {
-  if (!card.folder) return [];
-  const out = [], S = frameOf(lang).SHORT;
-  const add = (kind, to, doc, now, text = S[kind]) => { if (has(card, doc)) out.push({ kind, to, doc, now, text: `${text}\n${join(card.folder, doc)}` }); };
+  if (!card.folder || card.state === 'ready') return [];
+  const out = [], S = frameOf(lang).SHORT, common = commonDocs(card);
+  const add = (kind, to, doc, now, text = S[kind]) => { if (has(card, doc)) out.push({ kind, to, doc, now, text: `${text}\n${pathIn(card, doc)}` }); };
+  // A document several AIs share: the message says who is meant, and for which mission when the file may hold others.
+  const id = card.own ? card.id : '', share = (kind, to, who, now, text) => { if (common.length) out.push({ kind, to, doc: common[0], now, who, text: [text, ...commonPaths(card)].join('\n') }); };
   const lead = card.members.find((m) => m.lead)?.name ?? null;
   const ended = card.closed || card.state === 'validated';
-  if (ended && card.state !== 'cancelled') add('validated', lead, has(card, 'BILAN.md') ? 'BILAN.md' : 'MISSION.md', true);
+  if (ended && card.state !== 'cancelled' && card.own) share('validated', lead, null, true, S.validated);
+  else if (ended && card.state !== 'cancelled') add('validated', lead, has(card, 'BILAN.md') ? 'BILAN.md' : 'MISSION.md', true);
   if (card.closed) return out;
   for (const m of card.members) {
     const finished = FINISHED.has(m.state), reported = m.reportState;
@@ -118,6 +174,15 @@ export function messagesOf(card, lang = 'en') {
       if (m.state === 'changes') add('changes', m.name, m.mission, true);
       else add(m.reviewer ? 'review' : 'mission', m.name, m.mission, m.state === 'assigned');
     }
+    if (m.lead || !common.length || ['validated', 'cancelled'].includes(m.state)) continue;
+    if (!m.report && !reported) {
+      const kind = m.state === 'blocked' || m.state === 'decision' ? m.state : HANDED.has(m.state) ? 'done' : ['doing', 'accepted'].includes(m.state) ? 'progress' : null;
+      if (kind) share(kind, lead, m.name, kind !== 'progress', S[{ done: 'doneBy', blocked: 'blockedBy', decision: 'decisionBy', progress: 'progressBy' }[kind]](m.name, id));
+    }
+    if (!m.mission && !HANDED.has(m.state)) {
+      const kind = m.state === 'changes' ? 'changes' : m.reviewer ? 'review' : 'mission';
+      share(kind, m.name, m.name, m.state === 'assigned' || m.state === 'changes', S[`${kind}In`](m.name, id));
+    }
   }
   // The newest of the documents that say how to go on: a later one has its date in its name.
   add('resume', null, card.files.map((f) => f.name).filter((n) => /^REPRISE-\d{8}-\d{4}\.md$/.test(n)).sort().at(-1) ?? 'REPRISE.md', false);
@@ -131,18 +196,23 @@ export function historyOf(card, now = Date.now(), events = []) {
   const told = card.members.filter((m) => m.reportMs && m.reportState).map((m) => ({ ms: m.reportMs, kind: 'report', who: m.name, state: m.reportState, name: m.report }));
   const kept = events.filter((e) => `f:${e.card}` === card.key && !told.some((x) => e.declared && x.ms === e.ms && x.who === e.who && x.state === e.state))
     .map((e) => ({ ms: e.ms, kind: e.declared ? 'told' : 'seen', who: e.who ?? null, state: e.state, name: e.doc ?? null }));
-  return [...told, ...kept, ...card.files.filter((f) => f.ms && f.ms <= now + 60000).map((f) => ({ ms: f.ms, kind: 'file', name: f.name }))].sort((a, b) => b.ms - a.ms).slice(0, 60);
+  const born = card.made?.createdMs ? [{ ms: card.made.createdMs, kind: 'made' }] : [];
+  return [...told, ...kept, ...born, ...card.files.filter((f) => f.ms && f.ms <= now + 60000).map((f) => ({ ms: f.ms, kind: 'file', name: f.name }))].sort((a, b) => b.ms - a.ms).slice(0, 60);
 }
 
 /** The documents an AI without access to the disk needs: its mission, its takeover when there is one, and the common rules. */
-export const outsideDocs = (card, member) => [member.resume, member.mission, 'REGLES.md', 'MISSION.md', 'TASKS.md'].filter((n, i, all) => has(card, n) && all.indexOf(n) === i);
-
-/** One text with those documents in full. `docs`: `[{ name, text }]`. */
-export function outsideText(member, docs, lang = 'en') {
+export const outsideDocs = (card, member) => (card.own ? commonDocs(card) : [member.resume, member.mission, 'REGLES.md', 'MISSION.md', 'TASKS.md'].filter((n, i, all) => has(card, n) && all.indexOf(n) === i));
+/** The AIs that text can be prepared for: the ones that have instructions, in their own document or in the common one. */
+export const outsideFor = (card) => (card.state === 'ready' || card.closed ? [] : card.members.filter((m) => outsideDocs(card, m).some((n) => n === m.mission || n === m.resume) || (!m.lead && commonDocs(card).length > 0)));
+/** One text with those documents in full. `docs`: `[{ name, text }]`. `part`: the common document the AI writes in, when it has no report. */
+export function outsideText(member, docs, lang = 'en', part = null) {
   const F = frameOf(lang).OUTSIDE;
-  return [F.intro(member.name), F.rules.map((r) => `- ${r}`).join('\n'), F.back(`RETOUR-${member.key}.md`),
+  return [F.intro(member.name), F.rules.map((r) => `- ${r}`).join('\n'), part ? F.backPart(member.name, part) : F.back(`RETOUR-${member.key}.md`),
     ...docs.map((d) => `===== ${F.doc(d.name)} =====\n${d.text.trim()}\n===== ${F.end(d.name)} =====`)].join('\n\n');
 }
+
+/** The common document an AI writes its part in; null when it has a report of its own. */
+export const partOf = (card, member) => (card.own ? commonDocs(card)[0] ?? null : card.level === 'simple' && !member.report && !member.mission && has(card, 'MISSION.md') ? 'MISSION.md' : null);
 
 /** The sensitive things found in several documents: `[{ kind, count, where: [{ name, lines }] }]`. */
 export function foundIn(docs) {

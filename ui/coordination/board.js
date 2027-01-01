@@ -1,12 +1,14 @@
-// The board: one card per coordination, its team, what the documents say of the progress, and the short messages to copy.
+// The board: one card per coordination, its team, what the documents say of the progress, and the messages to copy. A coordination
+// created here has its card at once, with the whole message for the lead AI: that one is written from the form kept by the app.
 // A message goes to the clipboard on the owner's click only, nothing is sent and no document is changed. Two windows act on the folder,
 // on the owner's click too (care-dialog.js): a new takeover document, and the Recycle Bin once the mission is closed.
 import { FACES, mountFace } from '../faces/catalog.js';
-import { FILTERS, LEVELS, STATES, TONE, aisOf, cardsOf, figures, historyOf, kindOf, messagesOf, outsideDocs, pick, presenceOf } from './board-model.js';
+import { FILTERS, LEVELS, STATES, TONE, aisOf, cardsOf, commonDocs, figures, historyOf, idOf, isDue, kindOf, messagesOf, outsideFor, pick, presenceOf, shielded } from './board-model.js';
 import { LISTS, alertsOf, cardOf, countAlerts, inList, sentenceOf } from './alerts-model.js';
 import { openDoc, openOutside } from './doc-dialog.js';
 import { openResume, openTidy } from './care-dialog.js';
 import { canResume, closeMessage, closingOf } from './resume.js';
+import { promptOf } from './create.js';
 import { h, icon } from './dom.js';
 import { visibleAlerts } from './model.js';
 
@@ -39,6 +41,8 @@ export function createBoard(v) {
   const filter = { state: 'open', project: '', ai: '', level: '' };
   let sel = null, tab = 'messages', shown = PAGE, picked = false, dialog = null, cards = [];
   let listing = null;              // the alerts in place of the cards: 'todo' | 'seen' | 'info'
+  let want = null, selMade = null; // the coordination to select once its card is known, and the one behind the selected card
+  let asking = null;               // the one the owner is asked about before it is taken off the list
 
   const redraw = () => v.redraw();
   const nameOf = (c) => (c.private ? t('coord.privateProject') : c.projectName || tb('noProject'));
@@ -81,7 +85,7 @@ export function createBoard(v) {
 
   function progressText(c) {
     if (c.progress) return `${c.progress.percent} %`;
-    return c.closed ? '' : tb(c.state === 'doing' || c.state === 'accepted' ? 'running' : 'noProgress');
+    return c.closed || c.state === 'ready' ? '' : tb(c.state === 'doing' || c.state === 'accepted' ? 'running' : 'noProgress');
   }
   function flags(c) {
     const out = [];
@@ -90,19 +94,19 @@ export function createBoard(v) {
     if (!c.closed && c.toCheck) out.push(['', tb('flag.reports', { n: c.toCheck })]);
     if (c.toClose && !c.closed) out.push(['warn', tb('flag.toClose')]);
     if (c.state === 'unknown') out.push(['warn', tb('flag.unknown')]);
-    if (c.files.some((f) => f.state !== 'ok')) out.push(['warn', tb('flag.unread')]);
+    if (c.files.some((f) => !['ok', 'more', 'empty'].includes(f.state))) out.push(['warn', tb('flag.unread')]);
     if (!c.project) out.push(['', tb('untracked')]);
     return out.length ? h('span', { cls: 'cb-flags' }, out.map(([k, text]) => h('span', { cls: k ? `is-${k}` : '', text }))) : null;
   }
   function card(c, on) {
-    const pct = progressText(c), lots = c.progress ? tb('lots', { n: c.progress.done, all: c.progress.total }) : null;
+    const pct = progressText(c), lots = c.progress?.total ? tb('lots', { n: c.progress.done, all: c.progress.total }) : null;
     return h('button', { cls: `cb-card${c.waits ? ' is-owner' : ''}${on ? ' is-selected' : ''}`, dataset: { fk: `card-${c.key}` },
       attrs: { type: 'button', 'aria-pressed': String(on), 'aria-label': [nameOf(c), c.title, tb(`st.${c.state}`), pct, lots].filter(Boolean).join(', ') }, on: { click: () => choose(c.key) } },
       h('span', { cls: 'cb-card-head' }, h('b', { text: nameOf(c) }), h('span', { cls: 'cb-muted cb-card-title', text: c.title ?? '' }), h('span', { cls: `cb-pct${c.progress ? '' : ' is-none'}`, text: pct })),
       c.progress ? h('span', { cls: 'cb-track' }, h('i', { attrs: { style: `width:${Math.max(0, Math.min(100, c.progress.percent))}%` } })) : null,
-      h('span', { cls: 'cb-muted cb-card-sub' }, stateChip(c.state), h('span', { text: [c.level && tb(`lv.${c.level}`), c.id, lots].filter(Boolean).join(' · ') }), h('span', { dataset: { when: c.updatedMs ?? '' }, text: when(c.updatedMs) })),
+      h('span', { cls: 'cb-muted cb-card-sub' }, stateChip(c.state), h('span', { text: [c.level && tb(`lv.${c.level}`), idOf(c), lots].filter(Boolean).join(' · ') }), h('span', { dataset: c.state === 'ready' ? {} : { when: c.updatedMs ?? '' }, text: c.state === 'ready' ? tb('toGive', { name: leadOf(c) }) : when(c.updatedMs) })),
       c.members.length ? h('span', { cls: 'cb-team' }, c.members.map((m) => h('span', { cls: 'cb-mate' }, portrait(m.name), h('b', { text: m.name }),
-        h('span', { cls: 'cb-muted', text: [m.lead && tb('lead'), m.role && !(m.lead && /^(lead|pilote?)$/i.test(m.role.trim())) ? m.role : null].filter(Boolean).join(', ') }), stateChip(m.state)))) : null,
+        h('span', { cls: 'cb-muted', text: [m.lead && tb('lead'), m.role && !(m.lead && /^(lead|pilote?)$/i.test(m.role.trim())) ? m.role : null].filter(Boolean).join(', ') }), c.state === 'ready' ? null : stateChip(m.state)))) : null,
       flags(c));
   }
   // ---- alerts
@@ -131,42 +135,66 @@ export function createBoard(v) {
       list.length > shown ? btn(tb('more', { n: list.length - shown }), () => { shown += PAGE; redraw(); }, { key: 'al-more' }) : null);
   }
   function choose(key) {
-    sel = key; picked = true; tab = 'messages'; redraw();
+    sel = key; picked = true; tab = 'messages'; asking = null; redraw();
     if (v.narrow()) v.focus('board-back');
   }
 
   // ---- detail
   async function copy(text) { toast(tb((await copyText(text)) ? 'copied' : 'copyFail')); }
   /** A private project keeps its folder off the screen: the message copied still holds it, the note says so. */
-  const shownText = (c, m) => (c.private && c.folder ? m.text.replace(c.folder, '[…]') : m.text);
+  const mask = (c, text) => shielded(c, text, (v.snap().config?.projects ?? []).find((p) => p.id === c.project)?.label);
+  const shownText = (c, m) => mask(c, m.text);
+  const leadOf = (c) => c.members.find((m) => m.lead)?.name ?? tb('theLead');
+
+  // ---- a coordination created here
+  /** The whole message for the lead, and what can be done with the coordination. `due`: nothing says yet that it was given. */
+  function start(c, due, hint = 'promptHint') {
+    const { ownerName = '', root = '' } = v.snap().config ?? {}, text = promptOf(c.made, { ownerName, root, lang: v.lang() }), name = leadOf(c);
+    return h('div', { cls: `cb-msg cb-prompt${due ? ' is-now' : ''}` },
+      h('div', {}, h('b', { text: tb('prompt', { name }) }), btn(tb('copyPrompt'), () => copy(text), { cls: due ? 'is-go' : '', key: `prompt-${c.made.key}`, attrs: { 'aria-label': tb('copyOf', { what: tb('prompt', { name }), name: idOf(c) }) } })),
+      due ? h('p', { cls: 'cb-hint', text: tb(hint, { name }) }) : null,
+      h('code', { text: mask(c, text), attrs: { tabindex: 0 }, dataset: { scroll: `prompt-${c.made.key}` } }));
+  }
+  /** Changing the message, and taking the tile off: neither touches a file of the project. */
+  function handle(c) {
+    const key = c.made.key;
+    if (asking === key) return h('div', { cls: 'cb-msg', attrs: { role: 'group', 'aria-label': tb('drop') } }, h('span', { text: tb('dropAsk', { id: idOf(c) }) }),
+      h('div', { cls: 'cb-btnrow' }, btn(tb('dropYes'), async () => { asking = null; await v.forget(key); }, { cls: 'is-danger', key: `drop-yes-${key}` }), btn(tb('dropNo'), () => { asking = null; redraw(); v.focus(`drop-${key}`); }, { key: `drop-no-${key}` })));
+    return h('div', { cls: 'cb-btnrow' }, isDue(c) ? btn(tb('edit'), () => v.editMade(c.made), { key: `edit-${key}` }) : null,
+      btn(tb('drop'), () => { asking = key; redraw(); v.focus(`drop-no-${key}`); }, { key: `drop-${key}` }));
+  }
   function message(c, m) {
     return h('div', { cls: `cb-msg${m.now ? ' is-now' : ''}` },
-      h('div', {}, h('b', { text: m.to ? tb('msgTo', { what: tb(`msg.${m.kind}`), name: m.to }) : tb(`msg.${m.kind}`) }), btn(tb('copy'), () => copy(m.text), { cls: m.now ? 'is-go' : '', key: `msg-${m.kind}-${m.doc}`, attrs: { 'aria-label': tb('copyOf', { what: tb(`msg.${m.kind}`), name: m.to ?? '' }) } })),
+      h('div', {}, h('b', { text: m.to ? tb('msgTo', { what: tb(`msg.${m.kind}`), name: m.to }) : tb(`msg.${m.kind}`) }), btn(tb('copy'), () => copy(m.text), { cls: m.now ? 'is-go' : '', key: `msg-${m.kind}-${m.who ?? ''}-${m.doc}`, attrs: { 'aria-label': tb('copyOf', { what: tb(`msg.${m.kind}`), name: m.to ?? '' }) } })),
       h('code', { text: shownText(c, m) }));
   }
   function messages(c) {
-    if (!c.folder) return [h('p', { cls: 'cb-hint', text: tb('noFolder') })];
-    const all = messagesOf(c, v.lang()), now = all.filter((m) => m.now), rest = all.filter((m) => !m.now);
-    const outside = c.members.filter((m) => outsideDocs(c, m).some((n) => n === m.mission || n === m.resume));
+    const due = isDue(c), lock = c.private ? h('p', { cls: 'cb-hint' }, icon('lock'), tb('privatePath')) : null;
+    if (c.state === 'ready') return [start(c, true), lock, handle(c)];
+    if (!c.folder) return [due ? start(c, true) : null, h('p', { cls: 'cb-hint', text: tb('noFolder') }), c.made && !due ? start(c, false) : null, c.made ? handle(c) : null];
+    const all = messagesOf(c, v.lang()), now = all.filter((m) => m.now), rest = all.filter((m) => !m.now), old = c.made && !due && !c.closed;
+    const outside = outsideFor(c);
     return [
-      now.length ? null : h('p', { cls: 'cb-hint', text: tb(all.length ? 'nothingDue' : 'noMessage') }), ...now.map((m) => message(c, m)),
-      rest.length ? h('details', { cls: 'cb-more', dataset: { keep: 'rest' } }, h('summary', { text: tb('others', { n: rest.length }), dataset: { fk: 'msg-rest' } }), rest.map((m) => message(c, m))) : null,
-      outside.length && !c.closed ? h('details', { cls: 'cb-more', dataset: { keep: 'outside' } }, h('summary', { text: tb('outside'), dataset: { fk: 'msg-outside' } }), h('p', { cls: 'cb-hint', text: tb('outsideHint') }),
+      due ? start(c, true) : null,
+      now.length || due ? null : h('p', { cls: 'cb-hint', text: tb(all.length ? 'nothingDue' : 'noMessage') }), ...now.map((m) => message(c, m)),
+      rest.length || old ? h('details', { cls: 'cb-more', dataset: { keep: 'rest' } }, h('summary', { text: tb('others', { n: rest.length + (old ? 1 : 0) }), dataset: { fk: 'msg-rest' } }), rest.map((m) => message(c, m)), old ? start(c, false) : null) : null,
+      outside.length ? h('details', { cls: 'cb-more', dataset: { keep: 'outside' } }, h('summary', { text: tb('outside'), dataset: { fk: 'msg-outside' } }), h('p', { cls: 'cb-hint', text: tb('outsideHint') }),
         h('div', { cls: 'cb-btnrow' }, outside.map((m) => btn(tb('outsideFor', { name: m.name }), (e) => { dialog = openOutside({ t, api, lang: v.lang, toast, card: c, member: m, opener: e.currentTarget, onClose: () => { dialog = null; } }); }, { key: `outside-${m.key}` })))) : null,
-      c.private ? h('p', { cls: 'cb-hint' }, icon('lock'), tb('privatePath')) : null,
+      lock, c.own ? handle(c) : null,
     ];
   }
   function lots(c) {
-    if (!c.lots.length) return [h('p', { cls: 'cb-hint', text: tb('noLots') })];
+    if (!c.lots.length) return [h('p', { cls: 'cb-hint', text: tb(c.state === 'ready' ? 'notYet' : c.own ? 'noLotsOwn' : 'noLots', { name: leadOf(c) }) })];
     return [c.progress?.weighted ? h('p', { cls: 'cb-hint', text: tb('weighted') }) : null, h('ul', { cls: 'cb-lots' }, c.lots.map((l) => h('li', {},
       h('div', {}, h('code', { text: l.id }), h('b', { text: l.owners.map((k) => c.members.find((m) => m.key === k)?.name ?? k).join(', ') || tb('nobody') }), stateChip(l.state)),
       l.result ? h('span', { text: l.result }) : null, l.raw ? h('span', { cls: 'cb-muted', text: tb('written', { text: l.raw }) }) : null, l.depends ? h('span', { cls: 'cb-muted', text: tb('after', { list: l.depends }) }) : null,
       l.reported ? h('span', { cls: 'cb-muted', text: tb('reported') }) : null)))];
   }
   function docs(c) {
-    if (!c.files.length) return [h('p', { cls: 'cb-hint', text: tb('noFolder') })];
-    return [h('ul', { cls: 'cb-docs' }, c.files.map((f) => h('li', {},
-      btn(f.name, (e) => doc(c, f.name, e.currentTarget), { ic: 'doc', key: `doc-${f.name}` }),
+    if (!c.files.length) return [h('p', { cls: 'cb-hint', text: tb(c.state === 'ready' ? 'notYet' : 'noFolder', { name: leadOf(c) }) })];
+    return [c.own ? h('p', { cls: 'cb-hint', text: tb('ownFiles') }) : null, h('ul', { cls: 'cb-docs' }, c.files.map((f) => h('li', {},
+      // What is said of a whole folder is not a document to open.
+      ['more', 'empty'].includes(f.state) ? h('code', { text: f.name }) : btn(f.name, (e) => doc(c, f.name, e.currentTarget), { ic: 'doc', key: `doc-${f.name}` }),
       h('span', { cls: 'cb-muted', text: f.ms ? v.moment(f.ms) : '' }), f.state === 'ok' ? null : h('span', { cls: 'cb-chip is-warn', text: tb(`file.${f.state}`) })))),
     btn(tb('showFolder'), () => api.showDoc(c.docs, null).catch(() => toast(tb('showFail'), true)), { ic: 'file', key: 'doc-folder' })];
   }
@@ -174,11 +202,12 @@ export function createBoard(v) {
     const list = historyOf(c, v.now(), v.snap().history ?? []);
     if (!list.length) return [h('p', { cls: 'cb-hint', text: tb('noHistory') })];
     return [h('ol', { cls: 'cb-hist' }, list.map((e) => h('li', {}, h('time', { text: v.moment(e.ms) }),
-      h('span', { text: e.kind === 'file' ? tb('h.file', { name: e.name }) : tb(e.kind === 'seen' ? (e.who ? 'h.seen' : 'h.seenAll') : e.who ? 'h.report' : 'h.told', { name: e.who, state: tb(`st.${STATES.includes(e.state) ? e.state : 'unknown'}`) }) })))), h('p', { cls: 'cb-hint', text: tb('historyHint') })];
+      h('span', { text: e.kind === 'file' ? tb('h.file', { name: e.name }) : e.kind === 'made' ? tb('h.made') : tb(e.kind === 'seen' ? (e.who ? 'h.seen' : 'h.seenAll') : e.who ? 'h.report' : 'h.told', { name: e.who, state: tb(`st.${STATES.includes(e.state) ? e.state : 'unknown'}`) }) })))), h('p', { cls: 'cb-hint', text: tb('historyHint') })];
   }
   const care = (open, c, e) => { dialog = open({ t, api, card: c, snap: v.snap(), lang: v.lang, copy: copyText, opener: e.currentTarget, onClose: () => { dialog = null; redraw(); } }); };
   function closing(c) {
-    if (!c.folder) return [h('p', { cls: 'cb-hint', text: tb('noFolder') })];
+    if (!c.folder || c.state === 'ready') return [h('p', { cls: 'cb-hint', text: tb(c.state === 'ready' ? 'notYet' : 'noFolder', { name: leadOf(c) }) })];
+    if (c.closed && c.own) return [h('p', { cls: 'cb-hint', text: t(c.state === 'cancelled' ? 'coord.c.cancelled' : 'coord.c.closed') }), h('p', { cls: 'cb-hint', text: tb('ownKept') }), handle(c)];
     if (c.closed) return [h('p', { cls: 'cb-hint', text: t(c.state === 'cancelled' ? 'coord.c.cancelled' : 'coord.c.closed') }), h('div', { cls: 'cb-btnrow' }, btn(t('coord.c.open'), (e) => care(openTidy, c, e), { key: 'tidy' })), h('p', { cls: 'cb-hint', text: t('coord.c.never') })];
     const list = closingOf(c, v.snap()), m = closeMessage(c, v.snap(), v.lang()), kind = (x) => (x.ok === null ? 'unknown' : x.ok ? 'yes' : 'no');
     return [h('p', { cls: 'cb-hint', text: t(list.every((x) => x.ok !== false) ? 'coord.k.ready' : 'coord.k.notYet') }),
@@ -189,6 +218,8 @@ export function createBoard(v) {
     const by = Map.groupBy(c.members, (m) => presenceOf(m.name, c.project, v.snap()));
     return h('ul', { cls: 'cb-plain cb-presence' }, ['here', 'elsewhere', 'none', 'unknown'].filter((k) => by.has(k)).map((k) => h('li', { cls: `is-${k}`, text: tb(`pr.${k}`, { list: [...new Set(by.get(k).map((m) => m.name))].join(', ') }) })));
   }
+  const listOf = (names) => names.slice(0, 4).join(', ') + (names.length > 4 ? '…' : '');
+  const mainDoc = (c) => ['TASKS.md', 'MISSION.md'].find((n) => !c.own && c.files.some((f) => f.name === n)) ?? (c.own && c.files.length ? listOf(commonDocs(c)) : 'TASKS.md');
   function detail(c) {
     if (!c) return h('p', { cls: 'cb-hint', text: tb('pick') });
     const own = c.lots.filter((l) => !l.owners.length && (l.state === 'decision' || l.state === 'blocked') && !c.closed);
@@ -197,10 +228,10 @@ export function createBoard(v) {
     const asks = c.members.filter((m) => (m.state === 'decision' || m.state === 'blocked') && !c.closed);
     const seg = (id) => btn(tb(`tab.${id}`), () => { tab = id; redraw(); }, { cls: tab === id ? 'is-on' : '', key: `btab-${id}`, attrs: { role: 'tab', 'aria-selected': String(tab === id) } });
     return [btn(t('coord.back'), () => { picked = false; redraw(); v.focus(`card-${c.key}`); }, { ic: 'back', cls: 'cb-back', key: 'board-back' }),
-      h('header', {}, h('h2', { text: nameOf(c) }), h('p', { cls: 'cb-muted', text: [c.id, c.title].filter(Boolean).join(' · ') })),
+      h('header', {}, h('h2', { text: nameOf(c) }), h('p', { cls: 'cb-muted', text: [idOf(c), c.title].filter(Boolean).join(' · ') })),
       c.state === 'decision' && !asks.length && !own.length ? h('div', { cls: 'cb-ask is-own' }, h('b', { text: tb('yourCall') }), h('span', { text: tb('yourCallHint') })) : null,
       asks.map((m) => h('div', { cls: `cb-ask is-${m.state === 'decision' ? 'own' : 'bad'}` }, h('b', { text: tb(m.state === 'decision' ? 'yourCall' : 'isBlocked', { name: m.name }) }), m.note ? h('span', { text: m.note }) : null,
-        h('span', { cls: 'cb-muted', text: tb('saidBy', { name: m.name, doc: m.from === 'report' && m.report ? m.report : 'TASKS.md' }) }))),
+        h('span', { cls: 'cb-muted', text: tb('saidBy', { name: m.name, doc: m.from === 'report' && m.report ? m.report : mainDoc(c) }) }))),
       own.map((l) => h('div', { cls: `cb-ask is-${l.state === 'decision' ? 'own' : 'bad'}` }, h('b', { text: tb(l.state === 'decision' ? 'yourCall' : 'lotBlocked') }), h('span', { text: [l.id, l.result].filter(Boolean).join(' · ') }), h('span', { cls: 'cb-muted', text: tb('inTable') }))),
       news.length ? h('ul', { cls: 'cb-allist' }, news.slice(0, 6).map((a) => alertRow(a, c))) : null,
       canResume(c) ? h('div', { cls: 'cb-btnrow' }, btn(t('coord.r.open'), (e) => care(openResume, c, e), { ic: 'play', key: 'resume' })) : null,
@@ -212,9 +243,23 @@ export function createBoard(v) {
   }
 
   return {
+    /** Selects the card of a coordination that was just created, whatever was shown before. */
+    show(key) { want = key; listing = null; asking = null; Object.assign(filter, { state: 'open', project: '', ai: '', level: '' }); shown = PAGE; },
+    /** What was created here, when the documents are not read (view off, settings to complete): the messages can be given all the same. */
+    prepared() {
+      const list = cardsOf({ config: v.snap()?.config, made: v.snap()?.made });
+      if (!list.length) return null;
+      return h('section', { cls: 'cb-prepared', attrs: { 'aria-label': tb('prepared') } }, h('h2', { text: tb('prepared') }), list.map((c, i) => h('details', { cls: 'cb-prep', attrs: { open: want ? c.made.key === want : i === 0 }, dataset: { keep: `prep-${c.made.key}` } },
+        h('summary', { dataset: { fk: `prep-${c.made.key}` } }, h('b', { text: nameOf(c) }), h('span', { cls: 'cb-muted', text: [idOf(c), c.title].filter(Boolean).join(' · ') })),
+        start(c, true, 'promptHintOff'), c.private ? h('p', { cls: 'cb-hint' }, icon('lock'), tb('privatePath')) : null, handle(c))));
+    },
     screen() {
       cards = cardsOf(v.snap());
+      const at = want ? cards.find((c) => c.made?.key === want) : cards.some((c) => c.key === sel) ? null : selMade && cards.find((c) => c.made?.key === selMade);
+      if (at) { sel = at.key; if (want) { picked = true; tab = 'messages'; } }
+      want = null;
       const list = pick(cards, filter), cur = list.find((c) => c.key === sel) ?? (v.narrow() ? null : list[0]) ?? null;
+      selMade = cards.find((c) => c.key === sel)?.made?.key ?? null;
       const onDetail = v.narrow() && picked && cur;
       if (listing && !v.snap().alerts) listing = null;
       if (listing) return [notes(), strip(), alertsScreen()].filter(Boolean);
@@ -226,7 +271,7 @@ export function createBoard(v) {
             list.length > shown ? btn(tb('more', { n: list.length - shown }), () => { shown += PAGE; redraw(); }, { key: 'board-more' }) : null),
           h('aside', { cls: 'cb-scroll cb-bdetail', dataset: { scroll: 'board-detail' }, attrs: { 'aria-label': t('coord.detail') } }, detail(cur)))].filter(Boolean);
     },
-    sig: () => JSON.stringify([filter, sel, tab, shown, picked, listing]),
+    sig: () => JSON.stringify([filter, sel, tab, shown, picked, listing, asking, want]),
     escape() { if (dialog) return true; if (listing) { listing = null; redraw(); v.focus('bkpi-alerts'); return true; } if (v.narrow() && picked) { picked = false; redraw(); return true; } return false; },
     close() { dialog?.close?.(); },
   };

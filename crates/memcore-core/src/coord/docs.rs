@@ -186,7 +186,7 @@ fn mission_line(line: &str, src: &str, cfg: &DocsCfg, skipped: &mut usize) -> Op
         attrs.entry(c[1].to_lowercase()).or_insert_with(|| c[2].to_string());
     }
     let id = attrs.get("id").cloned().unwrap_or_default();
-    let ok_id = words::id_at_start(&id).map(|x| x == id).unwrap_or(false);
+    let ok_id = words::is_id(&id);
     let status = attrs.get("status").map(|s| STATUSES.contains(&s.as_str())).unwrap_or(false);
     if !ok_id || !status || !attrs.contains_key("updated") {
         return Some(Err(()));
@@ -385,14 +385,9 @@ fn bullet(
     }
 }
 
-/// The project whose prefix the mission id carries, when exactly one has it: worked out, never declared.
-fn by_prefix(id: &str, cfg: &DocsCfg, src: &str) -> Option<F<String>> {
-    let prefix = id.split('-').next()?;
-    let mut hits = cfg.projects.iter().filter(|p| p.prefixes.iter().any(|x| x.eq_ignore_ascii_case(prefix)));
-    match (hits.next(), hits.next()) {
-        (Some(p), None) => Some(F::new(p.id.clone(), Origin::Deduced, src)),
-        _ => None,
-    }
+/// The project whose name or prefix the mission id carries, when exactly one has it: worked out, never declared.
+fn by_id(id: &str, cfg: &DocsCfg, src: &str) -> Option<F<String>> {
+    super::made::project_of(&cfg.projects, id, None).map(|p| F::new(p.id.clone(), Origin::Deduced, src))
 }
 
 fn build(id: &str, a: Acc, cfg: &DocsCfg, skipped: &mut usize) -> Mission {
@@ -467,17 +462,17 @@ fn build(id: &str, a: Acc, cfg: &DocsCfg, skipped: &mut usize) -> Mission {
         m.needs = get("needs");
         // Always an ISO instant with its zone (the page reads it with `Date.parse`); an unreadable one was refused above.
         m.updated = w.at.map(|ms| F::new(iso(ms), Origin::Declared, w.src.clone()));
-        m.depends = w.attrs.get("depends").map(|v| F::new(words::mission_ids(v), Origin::Declared, w.src.clone())).filter(|f| !f.value.is_empty());
+        m.depends = w.attrs.get("depends").map(|v| F::new(words::all_ids(v), Origin::Declared, w.src.clone())).filter(|f| !f.value.is_empty());
         if let (Some(f), Some(raw)) = (&mut m.project, w.attrs.get("project")) {
             if let Some(p) = super::project_named(&cfg.projects, raw) {
                 f.value = p.id.clone();
             }
         } else {
-            m.project = by_prefix(id, cfg, &m.status.source);
+            m.project = by_id(id, cfg, &m.status.source);
         }
         return m;
     }
-    m.project = by_prefix(id, cfg, &m.status.source);
+    m.project = by_id(id, cfg, &m.status.source);
     if let Some(b) = &a.bullet {
         if let Some(o) = &b.owner {
             m.owner = Some(F::new(o.clone(), Origin::Declared, b.src.clone()));

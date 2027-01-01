@@ -71,8 +71,11 @@ impl Coord {
     fn now_at(&self, key: &str) -> Result<Now, &'static str> {
         let (dir, settings) = self.spot(key, None)?;
         let spot = self.0.st().spots.get(key).cloned().ok_or("gone")?;
+        if spot.own.is_some() {
+            return Err("refused"); // the user's own files: nothing is written there, and nothing leaves
+        }
         let (sig, _, more) = listing(&dir).ok_or("busy")?;
-        let known = look(&dir, sig, None, &settings, &Privacy::new(&private_words(&settings)), now_ms());
+        let known = look(&dir, sig, None, &settings, &self.0.privacy(&settings), now_ms());
         // A document being written, or a folder cut short: the state of the mission is not sure.
         if known.unsure() || more {
             return Err("busy");

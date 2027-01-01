@@ -1,6 +1,7 @@
 // "Start a coordination": the draft of a mission for several AIs, the suggested level and the first message for the lead AI.
 // Pure (no DOM), tested by tests/js/coordination-start.test.mjs. Nothing here creates a file: the lead AI does, once the owner
-// has pasted the message. The message is in the language of the app (frame-en.js, frame-fr.js).
+// has pasted the message. The message is in the language of the app (frame-en.js, frame-fr.js). What the button "Create" sends, and
+// the draft it keeps for the tile, are in create.js.
 import { frameOf } from './frame-en.js';
 import { SIZE_WORDS } from './frame-fr.js';
 
@@ -10,13 +11,19 @@ export const KNOWN_AIS = ['Claude', 'Codex', 'Gemini', 'Muse', 'ChatGPT', 'Copil
 const LONG = 600, MEDIUM = 160;   // characters of a request
 
 let lastId = 0;
-const member = (base, name, custom = false) => ({ id: ++lastId, base, name, role: '', custom });
+export const member = (base, name, custom = false) => ({ id: ++lastId, base, name, role: '', custom });
 
-/** An empty form: Claude leads, Codex helps, the level follows the suggestion until one is chosen. */
+/** An empty form: Claude leads, Codex helps, the level follows the suggestion until one is chosen. `seen`: what the folder already has;
+ *  `reuse`: what the owner chose to do with it, and `before`: the form as it was until then (existing.js). `files`: the full paths of
+ *  the owner's own files, when they work with those, `added`: the ones picked by hand, `dirs`: the folders picked to be followed whole
+ *  (`{ path, n, on }`: how many texts it had, and whether it is ticked), and `only`: no other document is created.
+ *  `edit`: the tile whose message is written again, `{ key, id, folder }`. */
 export function newDraft() {
   const team = [member('Claude', 'Claude'), member('Codex', 'Codex')];
-  return { name: '', path: '', what: '', level: null, team, lead: team[0].id, notes: '', limits: '', checks: '', text: null };
+  return { name: '', path: '', what: '', level: null, team, lead: team[0].id, notes: '', limits: '', checks: '', private: false, seen: null, reuse: null, before: null, files: [], added: [], dirs: [], only: true, edit: null };
 }
+/** The folders of the owner that are followed whole, as full paths. */
+export const dirsOf = (draft) => draft.dirs.filter((d) => d.on).map((d) => d.path);
 
 /** Adds an AI. The second one of a kind numbers both: "Claude" becomes "Claude 1" and "Claude 2". Without a name: a custom one. */
 export function addMember(draft, base = null) {
@@ -39,8 +46,8 @@ export function removeMember(draft, id) {
 
 const plain = (s) => String(s ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 // Invisible and control characters never reach the message; a field of one line keeps one line.
-const clean = (s) => String(s ?? '').replace(/\r\n?|[\u2028\u2029]/g, '\n').replace(/[^\P{C}\n\t]/gu, '').replace(/\n{3,}/g, '\n\n').trim();
-const line = (s) => clean(s).replace(/\s+/g, ' ');
+export const clean = (s) => String(s ?? '').replace(/\r\n?|[\u2028\u2029]/g, '\n').replace(/[^\P{C}\n\t]/gu, '').replace(/\n{3,}/g, '\n\n').trim();
+export const line = (s) => clean(s).replace(/\s+/g, ' ');
 
 /** The name of an AI in a file name: capitals, digits and dashes only. */
 export const fileName = (name) => plain(name).toUpperCase().replace(/[^A-Z0-9]+/g, '-').replace(/^-+|-+$/g, '');
@@ -52,7 +59,7 @@ export function cleanPath(raw) {
 }
 export const isFullPath = (p) => /^[a-z]:[\\/]/i.test(p) || /^\\\\[^\\]+\\[^\\]+/.test(p) || /^\/[^/]/.test(p);
 export const baseName = (p) => (/^[a-z]:[\\/]?$/i.test(p) ? '' : p.split(/[\\/]/).filter(Boolean).pop() ?? '');
-const join = (folder, name) => `${folder}${/[\\/]$/.test(folder) ? '' : /^\//.test(folder) ? '/' : '\\'}${name}`;
+export const join = (folder, name) => `${folder}${/[\\/]$/.test(folder) ? '' : /^\//.test(folder) ? '/' : '\\'}${name}`;
 
 /** The level that fits the request, and why: `{ level, why }` with `why` one of phases | team | long | short | parts. A suggestion only. */
 export function suggestLevel(draft) {
@@ -66,12 +73,16 @@ export function suggestLevel(draft) {
 }
 export const levelOf = (draft) => draft.level ?? suggestLevel(draft).level;
 
-/** What is missing before the message can be copied, in the order of the form: `[{ field, key }]`. */
+/** What is missing before the coordination can be created, in the order of the form: `[{ field, key }]`. */
 export function problems(draft) {
   const out = [], path = cleanPath(draft.path);
   if (!line(draft.name)) out.push({ field: 'name', key: 'needName' });
   if (!isFullPath(path)) out.push({ field: 'path', key: path ? 'badPath' : 'needPath' });
-  if (!clean(draft.what)) out.push({ field: 'what', key: 'needWhat' });
+  const kind = draft.reuse?.kind;
+  if (!kind && (draft.seen?.places.length || draft.seen?.missions.length)) out.push({ field: 'reuse', key: 'needChoice' });
+  if (kind === 'files' && !draft.files.length && !dirsOf(draft).length) out.push({ field: 'reuse', key: 'needFiles' });
+  // A mission that goes on already has its request.
+  if (!clean(draft.what) && kind !== 'mission') out.push({ field: 'what', key: 'needWhat' });
   if (draft.team.length < 2) out.push({ field: 'team', key: 'needTeam' });
   const seen = new Set();
   for (const m of draft.team) {
@@ -85,31 +96,68 @@ export function problems(draft) {
 
 const listed = (F, names) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} ${F.and} ${names.at(-1)}`);
 
+/** The documents of a new mission: one for a small one, a report per partner beside it, and a document per subject for a large one. */
 function documents(F, level, others) {
-  const each = others.flatMap((m) => { const f = fileName(m.name) || F.ai, n = line(m.name) || F.other; return [[`MISSION-${f}.md`, F.brief(n)], [`RETOUR-${f}.md`, F.back(n)]]; });
-  const own = level === 'simple' ? [['MISSION.md', F.mission]] : [['REGLES.md', F.rules], ['TASKS.md', F.tasks], ['LOCKS.json', F.locks]];
-  return [...own, ...each, ...(level === 'simple' ? [] : [['BILAN.md', F.report]])].map(([n, what]) => `- ${n}${F.colon}${what}`)
-    .concat(level === 'advanced' ? [`- ${F.extra}`] : []);
+  const each = others.map((m) => [fileName(m.name) || F.ai, line(m.name) || F.other]), reports = each.map(([f, n]) => [`RETOUR-${f}.md`, F.back(n)]);
+  const list = level === 'simple' ? [['MISSION.md', F.mission]] : level === 'standard' ? [['MISSION.md', F.shared], ...reports]
+    : [['REGLES.md', F.rules], ['TASKS.md', F.tasks], ['LOCKS.json', F.locks], ...each.flatMap(([f, n], i) => [[`MISSION-${f}.md`, F.brief(n)], reports[i]]), ['BILAN.md', F.report]];
+  return [F.docs[level], ...list.map(([n, what]) => `- ${n}${F.colon}${what}`), ...(level === 'advanced' ? [`- ${F.extra}`] : [])];
 }
 
-/** The whole first message. `root`: the folder of the central follow-up, when one is set up; `lang`: the language of the app. A missing field shows as such. */
-export function composeStart(draft, { ownerName = '', root = '', lang = 'en' } = {}) {
-  const F = frameOf(lang).START;
+/** What the folder already has, for the message: where each thing is, and nothing of what is written in it. */
+function already(F, draft, path, going) {
+  const A = F.again, seen = draft.seen;
+  if (!seen) return [];
+  const mine = new Set(draft.reuse?.kind === 'files' ? draft.files.map((f) => f.toLowerCase()) : []);
+  const docs = (going ? seen.places.filter((p) => p.sub === going.sub) : []).map((p) => `- ${p.sub ? join(path, line(p.sub)) : path}${F.colon}${p.files.map(line).join(', ')}`);
+  const rules = seen.rules.filter((r) => !mine.has(join(seen.folder ?? '', r.path).toLowerCase())).map((r) => `- ${line(r.path)} (${r.ai || A.several})`);
+  if (!docs.length && !rules.length) return [];
+  return ['', A.title, ...(docs.length ? [A.docs, ...docs] : []), ...(rules.length ? [A.rules, ...rules] : [])];
+}
+
+/** The document each partner reads in a mission that goes on: its own when there is one, or else the common one. */
+function docIn(files, name) {
+  const mine = `MISSION-${fileName(name)}.md`;
+  return files.includes(mine) ? { doc: mine, own: true } : { doc: ['MISSION.md', 'TASKS.md'].find((n) => files.includes(n)) ?? files[0] ?? 'MISSION.md', own: false };
+}
+
+/** The whole first message. `id`: the identifier the app gave, `project`: its project in the settings; `root`: the folder of the
+ *  central follow-up, when one is set up; `lang`: the language of the app. A missing field shows as such. */
+export function composeStart(draft, { ownerName = '', root = '', lang = 'en', id = '', project = '' } = {}) {
+  const F = frameOf(lang).START, kind = draft.reuse?.kind;
   const lead = draft.team.find((m) => m.id === draft.lead) ?? draft.team[0], others = draft.team.filter((m) => m !== lead);
   const nameOf = (m) => line(m.name) || F.other, level = levelOf(draft), path = cleanPath(draft.path) || F.todo;
-  const folder = join(path, 'AI-Coordination'), central = cleanPath(root), owner = line(ownerName);
+  const going = kind === 'mission' ? draft.reuse.mission : null, files = kind === 'files' ? draft.files.map(line) : null, dirs = files ? dirsOf(draft).map(line) : [];
+  // The coordination folder itself may have been given as the folder of the project: the one of the settings can have any name.
+  const flat = (p) => p.replaceAll('/', '\\').toLowerCase(), here = baseName(path).toLowerCase() === 'ai-coordination' || (!!cleanPath(root) && flat(cleanPath(root)) === flat(path));
+  const own = here ? path : join(path, 'AI-Coordination'), called = line(id) || line(going?.id) || F.id;
+  const folder = going ? (going.sub ? join(path, line(going.sub)) : path) : join(own, called);
+  const central = files ? '' : cleanPath(root), owner = line(ownerName);
   const bullets = (list) => list.map((x) => `- ${x}`), block = (title, text) => (clean(text) ? ['', title, clean(text)] : []);
-  const steps = F.steps({ folder, sub: join(folder, F.id), central: central && join(central, 'TASKS.md') });
+  const args = { own, folder, level, id: called, named: !!line(going?.id), project: line(project), lead: nameOf(lead), central: central && join(central, 'TASKS.md'),
+    many: (files?.length ?? 0) > 1 || dirs.length > 0, whole: dirs.length > 0, md: dirs.length > 0 || !!files?.some((f) => /\.(md|markdown|mdc)$/i.test(f)), partner: others.length ? nameOf(others[0]) : nameOf(lead) };
+  const there = going ? draft.seen?.places.find((p) => p.sub === going.sub)?.files ?? [] : [];
+  /** What the lead passes on to a partner: one sentence, and where to read. */
+  const pass = (m) => {
+    // In a whole folder, only the lead knows which file it wrote the instructions in.
+    if (files) return [F.shortIn(nameOf(m), called), ...(dirs.length ? [F.mine.which] : files)];
+    if (going) { const d = docIn(there, m.name); return [d.own ? F.short : F.shortIn(nameOf(m)), join(folder, d.doc)]; }
+    return level === 'advanced' ? [F.short, join(folder, `MISSION-${fileName(m.name) || F.ai}.md`)] : [F.shortIn(nameOf(m)), join(folder, 'MISSION.md')];
+  };
+  const steps = going ? F.again.goOn(args) : files ? F.mine.steps(args) : F.steps(args);
+  const reports = files || (!going && level === 'simple') ? F.reportIn.shared : going ? F.reportIn.either : F.reportIn.own;
   return [
     F.you(nameOf(lead)),
     '', F.project, line(draft.name) || F.todo, path,
-    '', `${F.request}${owner ? ` (${owner})` : ''}`, clean(draft.what) || F.todo,
+    '', `${F.request}${owner ? ` (${owner})` : ''}`, clean(draft.what) || (going ? F.again.request(line(going.id)) : F.todo),
+    ...(files ? ['', F.mine.title, draft.only ? F.mine.only : dirs.length ? F.mine.moreIn : F.mine.more, ...bullets([...files, ...dirs.map(F.mine.whole)])] : []),
+    ...already(F, draft, path, going),
     '', F.team, ...[lead, ...others].map((m) => `- ${nameOf(m)}${F.colon}${m === lead ? `${F.lead}${line(m.role) ? `, ${line(m.role)}` : ''}` : line(m.role) || F.free}`),
     ...block(F.notes, draft.notes), ...block(F.limits, draft.limits), ...block(F.checks, draft.checks),
-    '', `${F.level}${F.colon}${F.levels[level][0]}`, F.levels[level][1], F.docs, ...documents(F, level, others),
+    '', `${F.level}${F.colon}${F.levels[level][0]}`, F.levels[level][1], ...(files ? [] : going ? [draft.only ? F.again.only : F.again.keep] : documents(F, level, others)),
     '', F.before, ...steps.map((s, i) => `${i + 1}. ${s}`),
-    ...others.map((m) => `   ${F.short}\n   ${join(folder, `MISSION-${fileName(m.name) || F.ai}.md`)}`),
-    '', F.during, ...bullets(F.duringLines), '', F.safety, ...bullets(F.safetyLines), '', F.end, ...bullets(F.endLines),
+    ...others.map((m) => pass(m).map((l) => `   ${l}`).join('\n')),
+    '', F.during, ...bullets([F.duringLines[0], reports, ...F.duringLines.slice(1)]), '', F.safety, ...bullets(F.safetyLines), '', F.end, ...bullets(F.endLines),
     ...(central ? ['', F.full(join(central, 'BINOME.md'))] : []),
     // The team comes last, on purpose: it is what the AI has read most recently when it starts.
     '', F.start, F.you(nameOf(lead)), ...(others.length ? [F.withWhom(listed(F, others.map(nameOf)))] : []),

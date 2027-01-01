@@ -23,9 +23,11 @@ pub struct Advice {
     pub why: &'static str,
 }
 
-/// The lead wrote what came out of the mission: in its own document, or in the only one of a simple mission.
-pub fn summed_up<'a>(mut names: impl Iterator<Item = &'a str>, level: Option<&str>) -> bool {
-    names.any(|n| n == "BILAN.md" || (n == "MISSION.md" && level == Some("simple")))
+/// The lead wrote what came out of the mission: in its own document, or in the one that holds the whole mission.
+pub fn summed_up<'a>(names: impl Iterator<Item = &'a str>, level: Option<&str>) -> bool {
+    let all: Vec<&str> = names.collect();
+    let has = |n: &str| all.contains(&n);
+    has("BILAN.md") || (has("MISSION.md") && (level == Some("simple") || (level == Some("standard") && !has("TASKS.md"))))
 }
 
 /// Some of these documents may be suggested for the Recycle Bin.

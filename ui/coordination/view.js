@@ -9,7 +9,9 @@ import { newProject } from './board-model.js';
 import { h, icon, setText } from './dom.js';
 import { openHandoff } from './handoff.js';
 import { newDraft } from './start.js';
-import { openStart } from './start-dialog.js';
+import { draftOf } from './create.js';
+import { isSomething, settingsFrom } from './existing.js';
+import { openStart, placesText, rulesText } from './start-dialog.js';
 import {
   GROUPS, activeText, agentCards, agoOf, alertRows, badDocs, badProjects, changeText, forProject, frozenSince,
   groupMissions, groupOf, isEmpty, isSeen, originOf, personOf, readAt, reservationScope, screenOf, signature, srcOf,
@@ -34,7 +36,7 @@ export function createCoordinationView(host, { api, t, now = Date.now, faceKey =
   const folded = new Set(['done']);                 // closed groups
   let width = 1200, dialog = null, settingsDialog = null, startDialog = null;
   let mode = 'board';                               // 'board' (a card per coordination) | 'full' (agents, missions, reservations)
-  let draft = null;                                 // the coordination being prepared: kept while the app runs, never written
+  let draft = null;                                 // the coordination being prepared: kept while the app runs, until it is created
   const cards = new Map();                          // agent id -> { el, face, key }
 
   // ---- persistent shell: info bar, frozen banner, body
@@ -135,7 +137,8 @@ export function createCoordinationView(host, { api, t, now = Date.now, faceKey =
     mark: async (ids, on) => { try { setSnap(await api.markAlerts(ids, on)); } catch (_) { toast(t('coord.form.failed'), true); } },
     showFiles: () => { setMode('full'); jumpCheck(); },
     showMission: (id) => { setMode('full'); const m = (snap?.missions ?? []).find((x) => x.id === id); if (m) folded.delete(groupOf(m, ownerName())); side = 'missions'; filter.project = ''; filter.agent = ''; select({ kind: 'mission', id }, null); focusOn(`mission-${id}`); },
-    addProject,
+    addProject, editMade: (made) => openStartDialog(made),
+    forget: async (key) => { try { setSnap(await api.forgetMade(key)); toast(t('coord.b.dropped')); } catch (_) { toast(t('coord.form.failed'), true); } forceRender(); },
   });
   tickTexts();
 
@@ -143,15 +146,17 @@ export function createCoordinationView(host, { api, t, now = Date.now, faceKey =
   function render() {
     const focusKey = host.contains(document.activeElement) ? document.activeElement.dataset?.fk : null;
     const scrolls = new Map([...body.querySelectorAll('[data-scroll]')].map((e) => [e.dataset.scroll, e.scrollTop]));
-    const inBody = body.contains(document.activeElement);
-    const unfolded = new Set([...body.querySelectorAll('details[data-keep][open]')].map((e) => e.dataset.keep));
+    const inBody = body.contains(document.activeElement), at = document.activeElement;
+    if (screenOf(snap) !== 'off') offForm = null;
+    const folds = new Map([...body.querySelectorAll('details[data-keep]')].map((e) => [e.dataset.keep, e.open]));
     for (const c of cards.values()) { c.el.remove(); c.used = false; }
     const kids = { loading: loadingScreen, off: offScreen, problem: problemScreen, data: dataScreen }[screenOf(snap)]();
     body.replaceChildren(...kids);
-    for (const e of body.querySelectorAll('details[data-keep]')) e.open = unfolded.has(e.dataset.keep);
+    for (const e of body.querySelectorAll('details[data-keep]')) if (folds.has(e.dataset.keep)) e.open = folds.get(e.dataset.keep);
     for (const [k, v] of scrolls) { const e = body.querySelector(`[data-scroll="${k}"]`); if (e) e.scrollTop = v; }
     pruneCards();
     if (focusKey) body.querySelector(`[data-fk="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
+    else if (inBody && body.contains(at)) at.focus({ preventScroll: true });
     else if (inBody) body.querySelector('[data-fk]')?.focus({ preventScroll: true });
     tickTexts();
   }
@@ -160,17 +165,25 @@ export function createCoordinationView(host, { api, t, now = Date.now, faceKey =
     return [h('div', { cls: 'cb-loading', attrs: { role: 'status' } }, h('p', { text: t('coord.loading') }), h('div', { cls: 'cb-skel' }, h('i'), h('i'), h('i')))];
   }
 
+  // The form of the "off" screen stays the same one while that screen is shown: what was typed or found in it survives a redraw.
+  let offForm = null;
   function offScreen() {
+    const key = `${appLang()}|${JSON.stringify(snap.config ?? null)}`;
+    if (offForm?.key !== key) offForm = { key, el: settingsForm({ submitText: t('coord.turnOn'), onDone: () => {} }) };
     return [snap.problem ? problemBanner(snap.problem) : null, h('div', { cls: 'cb-off' },
+      board.prepared(),
       h('h2', { text: t('coord.off.title') }),
       h('p', { text: t('coord.off.does') }),
       h('p', { text: t('coord.off.reads') }),
       h('p', { cls: 'cb-hint' }, icon('lock'), t('coord.off.safe')),
-      settingsForm({ submitText: t('coord.turnOn'), onDone: () => {} }))].filter(Boolean);
+      offForm.el)].filter(Boolean);
   }
 
   /** Nothing was read: the reason and the way out, no figure. */
-  const problemScreen = () => [problemBanner(snap.problem ?? 'panics'), h('p', { cls: 'cb-hint cb-nothing', text: t('coord.nothingRead') })];
+  const problemScreen = () => {
+    const kept = board.prepared();
+    return [problemBanner(snap.problem ?? 'panics'), h('p', { cls: 'cb-hint cb-nothing', text: t('coord.nothingRead') }), kept ? h('div', { cls: 'cb-off' }, kept) : null].filter(Boolean);
+  };
 
   function dataScreen() {
     const out = [];
@@ -462,10 +475,23 @@ export function createCoordinationView(host, { api, t, now = Date.now, faceKey =
     dialog = openHandoff({ host: document.body, t, lang: appLang(), snap, missionId: id, opener, toast, onClose: () => { dialog = null; } });
   }
 
-  function openStartDialog() {
+  /** `made`: a coordination created before, to change its message; nothing for a new one. */
+  function openStartDialog(made = null) {
     if (startDialog) return;
-    draft ??= newDraft();
-    startDialog = openStart({ host: document.body, t, api, lang: appLang(), draft, config: snap?.config ?? null, opener: bStart, onClose: () => { startDialog = null; } });
+    if (!made) draft ??= newDraft();
+    const opener = made ? document.activeElement : bStart;
+    startDialog = openStart({ host: document.body, t, api, draft: made ? draftOf(made, snap?.config) : draft, config: snap?.config ?? null, opener, onClose: () => { startDialog = null; },
+      onCreated: ({ key, id, snapshot }) => {
+        if (!made) draft = null;
+        // Moved to another project: it has a new number there, and the tile it had is not left behind.
+        else if (key !== made.key && snapshot.made?.some((m) => m.key === made.key)) api.forgetMade(made.key).then(setSnap, () => {}).finally(forceRender);
+        mode = 'board'; modeText();
+        board.show(key);
+        setSnap(snapshot); forceRender();
+        body.querySelector('.cb-card.is-selected')?.scrollIntoView({ block: 'nearest' });
+        focusOn(`prompt-${key}`);
+        toast(t(made ? 'coord.new.changed' : 'coord.new.created', { id }));
+      } });
   }
 
   /** A folder picked in Windows' own window fills a new line of the settings: the owner names it, says if it is private, and saves. */
@@ -475,6 +501,43 @@ export function createCoordinationView(host, { api, t, now = Date.now, faceKey =
     if (!path || !open) return;
     const line = newProject(path, card, snap?.config);
     if (line) openSettings(line); else toast(t('coord.b.already'));
+  }
+
+  /** Files that already make AIs work together: one look at the folder the owner picks, then the form is filled on a click. Saved with the rest. */
+  function takeOver({ root, denied, rows, addRow }) {
+    const x = (k, v) => t(`coord.ex.${k}`, v), out = h('div', { cls: 'cb-take-out', attrs: { role: 'status' } });
+    const say = (...kids) => out.replaceChildren(...kids.filter(Boolean).map((k) => (typeof k === 'string' ? h('p', { text: k }) : k)));
+    const now = () => ({ root: root.value, projects: [...rows.children].map((r) => ({ path: r.querySelectorAll('input[type=text]')[1].value })).filter((p) => p.path.trim()) });
+    const pick = btn(x('set.pick'), async () => {
+      pick.disabled = true;
+      try {
+        let path = null;
+        try { path = await api.chooseFolder(); } catch (_) { say(t('coord.new.pickFail')); return; }
+        if (!path) return;
+        say(x('looking'));
+        try { show(await api.look(path, denied.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean))); } catch (e) { say(x(['missing', 'refused'].includes(String(e)) ? String(e) : 'failed')); }
+      } finally { pick.disabled = false; }
+    });
+    function show(seen) {
+      const next = settingsFrom(seen, now()), some = !!next.root || next.projects.length > 0, left = MAX_PROJECTS - now().projects.length;
+      if (!isSomething(seen) && !seen.projects.length) { say(x('set.none', { path: seen.folder })); return; }
+      say(h('b', { text: x('set.found', { path: seen.folder }) }),
+        seen.missions.length ? x('set.open', { n: seen.missions.length, list: seen.missions.map((m) => [m.id || m.sub, m.title].filter(Boolean).join(', ')).join(' · ') }) : null,
+        seen.closed ? x('closed', { n: seen.closed }) : null,
+        seen.places.length ? x('docs', { list: placesText(seen, x('here')) }) : null,
+        seen.projects.length ? x('set.projects', { list: seen.projects.join(', ') }) : null,
+        seen.rules.length ? x('set.ruleList', { list: rulesText(seen, x('several')) }) : null,
+        seen.more ? x('more') : null,
+        seen.places.length && !seen.missions.length && !seen.closed ? x('set.noMission') : !seen.places.length && !seen.projects.length ? x('set.onlyRules') : null,
+        some ? btn(x('set.take'), () => {
+          if (next.root) root.value = next.root;
+          for (const r of [...rows.children]) if (![...r.querySelectorAll('input[type=text]')].some((i) => i.value.trim())) r.remove();
+          for (const p of next.projects.slice(0, left)) addRow(p);
+          say(x('set.taken'));
+          (denied.value.trim() ? root : denied).focus();
+        }, { cls: 'is-accent' }) : isSomething(seen) && (seen.places.length || seen.projects.length) ? x('set.same') : null);
+    }
+    return h('div', { cls: 'cb-take' }, h('b', { text: x('set.title') }), h('p', { text: x('set.text') }), pick, out);
   }
 
   function settingsForm({ submitText, onDone, line = null }) {
@@ -494,6 +557,7 @@ export function createCoordinationView(host, { api, t, now = Date.now, faceKey =
         btn('', () => { row.remove(); }, { ic: 'cross', attrs: { 'aria-label': t('coord.form.remove') }, cls: 'cb-iconbtn' }));
       rows.append(row);
     };
+    const old = takeOver({ root, denied, rows, addRow });
     for (const p of cfg.projects ?? []) addRow(p);
     if (line) addRow(line); else if (!(cfg.projects ?? []).length) addRow();
     const field = (text, ctl, hint) => h('label', { cls: 'cb-field' }, h('span', { text }), ctl, hint ? h('small', { text: hint }) : null);
@@ -509,6 +573,7 @@ export function createCoordinationView(host, { api, t, now = Date.now, faceKey =
         pull(true);
       } catch (x) { busy = false; go.disabled = false; showErr(t(`coord.p.${x}`) === `coord.p.${x}` ? t('coord.form.failed') : t(`coord.p.${x}`)); }
     } } },
+      line ? null : old,
       field(t('coord.form.root'), root, t('coord.form.rootHint')),
       field(t('coord.form.owner'), owner, t('coord.form.ownerHint')),
       h('fieldset', { cls: 'cb-fieldset' }, h('legend', { text: t('coord.form.projects') }), h('small', { text: t('coord.form.projectsHint') }), rows,

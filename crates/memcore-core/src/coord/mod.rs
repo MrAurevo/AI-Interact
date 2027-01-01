@@ -3,10 +3,13 @@
 pub mod alerts;
 pub mod changes;
 pub mod docs;
+pub mod existing;
 pub mod folder;
 pub mod folder_words;
 pub mod journal;
 pub mod locks;
+pub mod made;
+pub mod own;
 pub mod papers;
 pub mod porcelain;
 pub mod privacy;

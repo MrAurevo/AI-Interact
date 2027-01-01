@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { FILTERS, LEVELS, STATES, aisOf, cardsOf, figures, folderPath, foundIn, historyOf, messagesOf as messagesIn, newProject, outsideDocs, outsideText as outsideIn, pick, presenceOf } from '../../ui/coordination/board-model.js';
+import { FILTERS, LEVELS, STATES, aisOf, cardsOf, commonDocs, figures, folderPath, foundIn, hide, historyOf, idOf, isDue, messagesOf as messagesIn, newProject, outsideDocs, outsideFor, outsideText as outsideIn, partOf, pathIn, pick, presenceOf, shielded } from '../../ui/coordination/board-model.js';
 import { STRINGS } from '../../ui/i18n.js';
 
 const messagesOf = (card) => messagesIn(card, 'fr'), outsideText = (member, docs) => outsideIn(member, docs, 'fr');
@@ -120,8 +120,75 @@ test('a folder picked becomes a line of the settings, once', () => {
 
 test('every state, filter and level has its words in both languages', () => {
   const keys = [...STATES.map((s) => `st.${s}`), ...FILTERS.map((f) => `flt.${f}`), ...LEVELS.map((l) => `lv.${l}`), ...['here', 'elsewhere', 'none', 'unknown'].map((p) => `pr.${p}`), ...['too_big', 'unreadable', 'invalid', 'waiting'].map((f) => `file.${f}`),
-    ...['mission', 'done', 'progress', 'blocked', 'decision', 'review', 'changes', 'validated', 'resume', 'takeover'].map((m) => `msg.${m}`), ...['gone', 'too_big', 'busy', 'refused', 'failed'].map((e) => `err.${e}`), ...['secret', 'private', 'email', 'path'].map((f) => `found.${f}`)];
+    ...['mission', 'done', 'progress', 'blocked', 'decision', 'review', 'changes', 'validated', 'resume', 'takeover'].map((m) => `msg.${m}`), ...['toGive', 'theLead', 'prompt', 'copyPrompt', 'promptHint', 'promptHintOff', 'edit', 'drop', 'dropAsk', 'dropYes', 'dropNo', 'dropped', 'prepared', 'notYet', 'noLotsOwn', 'ownFiles', 'ownKept', 'h.made'], ...['gone', 'too_big', 'busy', 'refused', 'failed'].map((e) => `err.${e}`), ...['secret', 'private', 'email', 'path'].map((f) => `found.${f}`)];
   for (const k of keys) for (const l of ['en', 'fr']) assert.ok(STRINGS[l][`coord.b.${k}`], `${l} ${k}`);
+});
+
+const made = (id, over = {}) => ({ key: `m-${id}`, id, project: 'p1', folder: 'D:\\Projet été', title: 'Redo the page', level: 'simple', members: [{ name: 'Claude', role: '', lead: true }, { name: 'Codex 2', role: 'Engine', lead: false }], files: [], draft: {}, createdMs: 500, found: false, ...over });
+
+test('a coordination created here has its tile at once, ready to be given to the lead', () => {
+  const [a, b] = cardsOf(snap({ folders: [folder('AB-1')], made: [made('projet-ete-001')] }));
+  assert.deepEqual([a.id, a.state, a.projectName, a.project, a.title, a.level, isDue(a), a.closed], ['projet-ete-001', 'ready', 'Projet été', 'p1', 'Redo the page', 'simple', true, false]);
+  assert.deepEqual(a.members.map((m) => [m.key, m.name, m.role, m.lead]), [['CLAUDE', 'Claude', null, true], ['CODEX-2', 'Codex 2', 'Engine', false]]);
+  assert.deepEqual([messagesOf(a), outsideFor(a), a.progress], [[], [], null], 'nothing is said that no document says');
+  assert.deepEqual(historyOf(a, 1000).map((e) => e.kind), ['made']);
+  assert.equal(b.id, 'AB-1');
+  assert.equal(pick([a, b], { project: 'p1' }).length, 2);
+});
+
+test('once its documents are there it is one tile, and it is not ready again when they are deleted', () => {
+  const m = made('projet-ete-001'), f = folder('PROJET-ETE-001', { title: null, level: null, updatedMs: 900 });
+  const cards = cardsOf(snap({ folders: [f], made: [m] }));
+  assert.deepEqual(cards.map((c) => [c.state, c.title, c.level, c.made?.key, isDue(c)]), [['doing', 'Redo the page', 'simple', m.key, false]]);
+  assert.equal(cardsOf(snap({ folders: [folder('projet-ete-001', { project: 'p2' })], made: [m] })).length, 2, 'the same identifier in another project is another mission');
+  assert.equal(cardsOf(snap({ missions: [mission('projet-ete-001', 'in_progress')], made: [m] })).length, 1);
+  assert.equal(cardsOf(snap({ made: [{ ...m, found: true }] })).length, 0);
+  // Taken up again after its documents were written: the new message is still to be given.
+  assert.ok(isDue(cardsOf(snap({ folders: [f], made: [{ ...m, createdMs: 5000 }] }))[0]));
+});
+
+test('one file of the owner for two AIs: the tile, its progress and its messages come from it', () => {
+  const at = 'D:\\Projet été\\notes\\Notre suivi.md', m = made('projet-ete-002', { files: [at] });
+  const f = folder('projet-ete-002', { key: m.key, base: 'files', sub: '', updatedMs: 900, progress: { done: 1, total: 2, percent: 50, weighted: false }, members: [mate('Claude', 'doing', { lead: true, mission: null }), mate('Codex', 'assigned', { mission: null })], files: files('notes\\Notre suivi.md') });
+  const c = cardsOf(snap({ folders: [f], made: [m] }))[0];
+  assert.deepEqual([c.own, c.folder, c.progress.percent, c.made.key, pathIn(c, 'notes\\Notre suivi.md')], [true, 'D:\\Projet été', 50, m.key, at]);
+  const say = (state) => messagesOf({ ...c, members: [c.members[0], { ...c.members[1], state }] }).filter((x) => x.now);
+  assert.deepEqual(say('assigned').map((x) => [x.kind, x.to, x.doc]), [['mission', 'Codex', 'notes\\Notre suivi.md']]);
+  assert.match(say('assigned')[0].text, /projet-ete-002[\s\S]*\nD:\\Projet été\\notes\\Notre suivi\.md$/);
+  assert.deepEqual(say('delivered').map((x) => [x.kind, x.to]), [['done', 'Claude']]);
+  assert.deepEqual(say('blocked').map((x) => [x.kind, x.to]), [['blocked', 'Claude']]);
+  assert.deepEqual([commonDocs(c), outsideDocs(c, c.members[1]), partOf(c, c.members[1]), outsideFor(c).map((x) => x.name)], [['notes\\Notre suivi.md'], ['notes\\Notre suivi.md'], 'notes\\Notre suivi.md', ['Codex']]);
+});
+
+test('a whole folder of the owner: the messages name the files that speak of the mission, or the folder until one does', () => {
+  const dir = 'E:\\Mes agents', m = made('projet-ete-002', { dirs: [dir] });
+  const list = (...about) => ['claude.md', 'codex.md', 'README.md'].map((n, i) => ({ name: `Mes agents\\${n}`, state: 'ok', size: 1, ms: 5, path: `${dir}\\${n}`, about: about.includes(i) }));
+  const at = (fs) => cardsOf(snap({ folders: [folder('projet-ete-002', { key: m.key, base: 'files', sub: '', members: [mate('Claude', 'doing', { lead: true, mission: null }), mate('Codex', 'assigned', { mission: null })], files: fs })], made: [m] }))[0];
+  const paths = (c) => messagesOf(c)[0].text.split('\n').slice(1);
+  const before = at(list()), then = at(list(1));
+  assert.deepEqual([commonDocs(before).length, paths(before)], [3, [dir]]);
+  assert.deepEqual([commonDocs(then), paths(then), pathIn(then, 'Mes agents\\README.md')], [['Mes agents\\codex.md'], [`${dir}\\codex.md`], `${dir}\\README.md`]);
+  // Emptied, or gone: nothing to read, no message.
+  assert.deepEqual(messagesOf(at([{ name: 'Mes agents', state: 'missing', size: 0, ms: 0, path: dir }])), []);
+  const secret = { ...then, private: true };
+  assert.equal(shielded(secret, `see ${dir}\\codex.md`), 'see […]\\codex.md');
+});
+
+test('a private project: its name and its folders are hidden however they are typed, even once it left the settings', () => {
+  assert.equal(hide('see d:/work/Secret Place/a and D:\\Work\\secret place', ['D:\\Work\\Secret Place\\', null, 'x']), 'see […]/a and […]');
+  const gone = cardsOf(snap({ made: [made('secret-004', { project: null, private: true, folder: 'D:\\Work\\Secret', draft: { path: 'd:/work/secret', name: 'My secret' } })] })).find((c) => c.id === 'secret-004');
+  assert.deepEqual([gone.private, idOf(gone)], [true, '[…]-004']);
+  assert.equal(shielded(gone, 'PROJECT\nMy Secret\nd:/work/secret\nD:\\Work\\Secret\\AI-Coordination\\secret-004'), 'PROJECT\n[…]\n[…]\n[…]\\AI-Coordination\\[…]-004');
+  assert.deepEqual([idOf({ id: 'private-001', private: true, made: {} }), idOf({ id: 'HUB-10', private: true, made: {} }), idOf({ id: 'atlas-004', private: false, made: {} })], ['private-001', 'HUB-10', 'atlas-004']);
+  const own = cardsOf(snap({ folders: [folder('secret-004', { key: 'k9', project: null, base: 'files', sub: '' })], made: [made('secret-004', { key: 'k9', project: null, private: true, files: ['D:\\x.md'] })] })).find((c) => c.id === 'secret-004');
+  assert.ok(own.private);
+});
+
+test('a small mission in one MISSION.md: each message says whose part it is', () => {
+  const c = card(folder('AB-1', { level: 'simple', members: [mate('Claude', 'doing', { lead: true, mission: null }), mate('Codex', 'assigned', { mission: null })], files: files('MISSION.md') }));
+  const [m] = messagesOf(c);
+  assert.deepEqual([m.kind, m.to, m.doc, m.now, partOf(c, c.members[1])], ['mission', 'Codex', 'MISSION.md', true, 'MISSION.md']);
+  assert.match(m.text, /Codex[\s\S]*AB-1\\MISSION\.md$/);
 });
 
 test('English: the short messages and the text for an AI without access to the disk', () => {

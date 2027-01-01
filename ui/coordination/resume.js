@@ -3,7 +3,7 @@
 // from; what they do not say is written as unknown. It is in the language of the app (frame-en.js, frame-fr.js).
 import { frameOf } from './frame-en.js';
 import { alertsOf } from './alerts-model.js';
-import { LEVELS, historyOf, join, kindOf, presenceOf } from './board-model.js';
+import { LEVELS, commonDocs, commonPaths, historyOf, join, kindOf, pathIn, presenceOf } from './board-model.js';
 import { fileName } from './start.js';
 
 const ENDED = new Set(['validated', 'closed', 'cancelled']);
@@ -17,7 +17,8 @@ const text = (s) => String(s ?? '').replace(/\r\n?/g, '\n').replace(/[^\P{C}\n\t
 /** An empty form. `from`: the key of the AI that is replaced; '' = the coordination goes on with whoever comes. */
 export const newResume = () => ({ from: '', to: '', stopped: null, level: '', notes: '' });
 
-export const canResume = (card) => !!card.docs && !!card.folder && !card.closed;
+/** A takeover document is one more file: with the owner's own files, and before the lead has written anything, there is none. */
+export const canResume = (card) => !!card.docs && !!card.folder && !card.closed && !card.own;
 /** The levels above the one of the mission. An unknown level has none: nothing says which is above. */
 export const levelsAbove = (card) => (LEVELS.includes(card.level) ? LEVELS.slice(LEVELS.indexOf(card.level) + 1) : []);
 
@@ -136,10 +137,11 @@ export function closingOf(card, snap) {
   const waiting = [...card.members.filter((m) => m.state === 'decision').map((m) => m.name), ...card.lots.filter((l) => !l.owners.length && l.state === 'decision').map((l) => l.id)];
   const stuck = [...card.members.filter((m) => m.state === 'blocked').map((m) => m.name), ...card.lots.filter((l) => !l.owners.length && l.state === 'blocked').map((l) => l.id)];
   const odd = of('mismatch', 'unread');
-  const sum = has(card, 'BILAN.md') ? true : card.level === 'simple' ? null : false;
+  // Only a mission with a document per subject has a summary of its own: in the others it is a part of the common document.
+  const sum = has(card, 'BILAN.md') ? true : has(card, 'TASKS.md') && card.level !== 'simple' && !card.own ? false : null;
   return [
     { key: 'lots', ok: card.lots.length ? !open.length : null, list: open.map((l) => l.id) },
-    { key: 'reports', ok: !late.length, list: late.map((m) => m.name) },
+    { key: 'reports', ok: late.length ? false : card.own ? null : true, list: late.map((m) => m.name) },
     { key: 'stuck', ok: !stuck.length && card.state !== 'blocked', list: stuck },
     { key: 'owner', ok: !waiting.length && card.state !== 'decision', list: waiting },
     { key: 'held', ok: held.length ? false : card.heldSure === false ? null : true, list: held.flatMap((r) => r.include).slice(0, 6) },
@@ -150,8 +152,8 @@ export function closingOf(card, snap) {
 /** The message that asks the lead to check and close. */
 export function closeMessage(card, snap, lang = 'en') {
   const S = frameOf(lang).SHORT;
-  const doc = ['TASKS.md', 'MISSION.md'].find((n) => has(card, n));
-  return doc && card.folder && !card.closed ? { kind: 'close', to: card.members.find((m) => m.lead)?.name ?? null, doc, now: closingOf(card, snap).every((x) => x.ok !== false), text: `${S.close}\n${join(card.folder, doc)}` } : null;
+  const docs = card.own ? commonDocs(card) : ['TASKS.md', 'MISSION.md'].filter((n) => has(card, n)).slice(0, 1), doc = docs[0];
+  return doc && card.folder && !card.closed && card.state !== 'ready' ? { kind: 'close', to: card.members.find((m) => m.lead)?.name ?? null, doc, now: closingOf(card, snap).every((x) => x.ok !== false), text: [S.close, ...(card.own ? commonPaths(card) : docs.map((n) => pathIn(card, n)))].join('\n') } : null;
 }
 
 /** The names ticked by each choice of the cleaning window. Locked documents never are. */

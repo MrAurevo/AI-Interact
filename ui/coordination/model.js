@@ -59,8 +59,8 @@ export function projectOf(m, snap) {
 export function mayBePrivate(m, snap) {
   const secret = (snap?.config?.projects ?? []).filter((p) => p.private);
   if (!secret.length) return false;
-  const project = projectOf(m, snap), prefix = norm(String(m?.id ?? '').split('-')[0]);
-  return !project || project.private || secret.some((p) => (p.prefixes ?? []).some((x) => norm(x) === prefix)
+  const project = projectOf(m, snap), id = norm(m?.id), prefix = id.split('-')[0];
+  return !project || project.private || secret.some((p) => (p.prefixes ?? []).some((x) => norm(x) === prefix) || (!!p.id && id.startsWith(`${norm(p.id)}-`))
     || (snap.reservations ?? []).some((r) => r.project === p.id && r.mission && norm(r.mission) === norm(m.id)));
 }
 

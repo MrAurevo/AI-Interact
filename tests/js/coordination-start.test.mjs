@@ -36,7 +36,7 @@ test('there is no limit on the number of AIs', () => {
   const d = filled();
   for (let i = 0; i < 40; i++) addMember(d, 'Muse');
   assert.equal(d.team.length, 42);
-  assert.match(composeStart(d), /MISSION-MUSE-40\.md/);
+  assert.match(composeStart(d), /RETOUR-MUSE-40\.md/);
   assert.deepEqual(problems(d), []);
 });
 
@@ -91,20 +91,22 @@ test('what is missing is told in the order of the form', () => {
 test('the message is complete: project, request, team, forced roles, options', () => {
   const d = filled({ path: 'D:\\Demo\\Projet été', notes: 'Commence par lire', limits: 'Pas de nouvelle dépendance', checks: 'Tests verts' });
   addMember(d, 'Gemini'); d.team[1].role = 'Moteur'; d.lead = d.team[2].id;
-  const s = composeStart(d, { ownerName: 'Sam' });
+  const s = composeStart(d, { ownerName: 'Sam', id: 'atlas-004', project: 'atlas' });
   assert.match(s, /^Tu es Gemini, pilote de cette mission\.\n/);
   assert.match(s, /POUR COMMENCER\nTu es Gemini, pilote de cette mission\.\nTu travailles en collaboration avec Claude et Codex\.[^\n]+$/, 'the team comes last');
   for (const x of ['Atlas\nD:\\Demo\\Projet été\n', '(Sam)\nAdd the export dialog', '- Gemini : pilote', '- Codex : Moteur', '- Claude : rôle à définir', 'Commence par lire', 'Pas de nouvelle dépendance', 'Tests verts'])
     assert.ok(s.includes(x), x);
-  assert.ok(s.includes('Mission attribuée. Lis et applique les consignes de :\n   D:\\Demo\\Projet été\\AI-Coordination\\MISSION-CODEX.md'));
-  assert.ok(!s.includes('MISSION-GEMINI.md'), 'the lead has no brief of its own');
-  assert.ok(!/undefined|null|\[à compléter\]/.test(s));
+  assert.ok(s.includes('Tu es Codex. Mission attribuée. Lis et applique les consignes de ta partie dans :\n   D:\\Demo\\Projet été\\AI-Coordination\\atlas-004\\MISSION.md'), s);
+  assert.ok(s.includes('mission id="atlas-004" project="atlas"'), 'the identifier the app gave, in the line the app reads');
+  assert.ok(!s.includes('RETOUR-GEMINI.md'), 'the lead has no report of its own');
+  assert.ok(!/undefined|\bnull\b|\[à compléter\]/.test(s));
 });
 
 test('each level names its own documents, never one that an AI tool loads by itself', () => {
   const docs = (level) => [...composeStart(filled({ level })).matchAll(/^- (\S+\.(?:md|json)) :/gm)].map((m) => m[1]);
-  assert.deepEqual(docs('simple'), ['MISSION.md', 'MISSION-CODEX.md', 'RETOUR-CODEX.md']);
-  assert.deepEqual(docs('standard'), ['REGLES.md', 'TASKS.md', 'LOCKS.json', 'MISSION-CODEX.md', 'RETOUR-CODEX.md', 'BILAN.md']);
+  assert.deepEqual(docs('simple'), ['MISSION.md'], 'a small job: one document');
+  assert.deepEqual(docs('standard'), ['MISSION.md', 'RETOUR-CODEX.md']);
+  assert.deepEqual(docs('advanced'), ['REGLES.md', 'TASKS.md', 'LOCKS.json', 'MISSION-CODEX.md', 'RETOUR-CODEX.md', 'BILAN.md']);
   assert.match(composeStart(filled({ level: 'advanced' })), /ARCHITECTURE\.md/);
   assert.doesNotMatch(composeStart(filled({ level: 'standard' })), /ARCHITECTURE\.md/);
   for (const level of ['simple', 'standard', 'advanced']) for (const n of docs(level)) assert.doesNotMatch(n, /^(CLAUDE|CODEX|AGENTS|GEMINI)\.md$/);
@@ -140,8 +142,18 @@ test('English: the whole message, with nothing left in French but the names of t
     const s = compose({ ...d, level }, { ownerName: 'Sam', root: 'D:\\Demo\\Coord', lang: 'en' });
     assert.match(s, /^You are Claude, the lead of this mission\.\n/);
     assert.match(s, /TO BEGIN\nYou are Claude, the lead of this mission\.\nYou work together with Codex\.[^\n]+$/);
-    for (const x of [/^PROJECT$/m, /^REQUEST FROM THE OWNER \(Sam\)$/m, /^- Claude: lead$/m, /^- Codex: role to be set by the lead$/m, /^LEVEL: /m, /No commit/, /Delete nothing without their explicit agreement/, /git check-ignore/, /RETOUR-CODEX\.md: report, written by Codex/, /at the end of D:\\Demo\\Coord\\TASKS\.md/]) assert.match(s, x);
+    for (const x of [/^PROJECT$/m, /^REQUEST FROM THE OWNER \(Sam\)$/m, /^- Claude: lead$/m, /^- Codex: role to be set by the lead$/m, /^LEVEL: /m, /No commit/, /Delete nothing without their explicit agreement/, /git check-ignore/, /at the end of D:\\Demo\\Coord\\TASKS\.md/]) assert.match(s, x);
+    assert.equal(/RETOUR-CODEX\.md: report, written by Codex/.test(s), level !== 'simple');
     assert.doesNotMatch(s, /[àâçèéêëîïôùûœ«»]| : |\[identifiant\]|\b(?:pilote|propriétaire|lis|aucun|les|une)\b/i);
   }
   assert.match(compose(newDraft()), /PROJECT\n\[to be filled in\]\n\[to be filled in\]/, 'English unless told otherwise');
+});
+
+test('the folder of the follow-up given as the project: the documents go in it, whatever its name', () => {
+  const at = (path, root) => composeStart(filled({ path }), { root, lang: 'en', id: 'atlas-004' });
+  for (const [path, root] of [['D:\\Demo\\Coord', 'd:/demo/coord/'], ['D:\\Demo\\AI-Coordination', '']]) {
+    assert.ok(at(path, root).includes(`${path}\\atlas-004`), path);
+    assert.ok(!at(path, root).includes(`${path}\\AI-Coordination`), path);
+  }
+  assert.ok(at('D:\\Demo\\App', 'D:\\Demo\\Coord').includes('D:\\Demo\\App\\AI-Coordination\\atlas-004'));
 });

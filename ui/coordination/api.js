@@ -6,6 +6,16 @@ export function createCoordinationApi(invoke) {
     get: (open) => invoke('get_coordination', { open: !!open }),
     // Windows' own folder window: the path picked, null when the user gave up. Nothing is read there.
     chooseFolder: () => invoke('choose_project_folder'),
+    // What the folder the user names already has to coordinate several AIs: one look, known names only. `denied`: forbidden folders typed
+    // in the form and not saved yet.
+    look: (path, denied = []) => invoke('look_for_coordination', { path, denied }),
+    // The button "Create": adds the project when it is new, gives the identifier and keeps the tile. Nothing is written in the project.
+    create: (ask) => invoke('create_coordination', { ask }),
+    forgetMade: (key) => invoke('forget_coordination', { key }),
+    // Windows' own window to pick files: `[{ path, state }]`, empty when the user gave up.
+    chooseFiles: (start) => invoke('choose_coordination_files', { start }),
+    // The same for one whole folder: `{ path, state, files }`, null when the user gave up.
+    chooseDir: (start) => invoke('choose_coordination_dir', { start }),
     // A document of a coordination folder, by the key of the snapshot and its name: the page never sends a path.
     readDoc: (key, name) => invoke('read_coordination_doc', { key, name }),
     showDoc: (key, name) => invoke('show_coordination_doc', { key, name }),

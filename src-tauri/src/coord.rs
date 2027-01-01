@@ -14,6 +14,7 @@ use memcore_core::coord::docs::{self, DocIn, DocsCfg};
 use memcore_core::coord::folder;
 use memcore_core::coord::journal::{Event, Journal};
 use memcore_core::coord::locks::{self, Reservation};
+use memcore_core::coord::made::{Made, Store};
 use memcore_core::coord::privacy::Privacy;
 use memcore_core::coord::{components, project_named, Mission, F, ProjectCfg, Settings};
 use memcore_core::coord::{porcelain, words};
@@ -34,6 +35,10 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 #[path = "coord_folders.rs"]
 pub mod folders;
+#[path = "coord_look.rs"]
+pub mod look;
+#[path = "coord_made.rs"]
+pub mod made;
 #[path = "coord_papers.rs"]
 pub mod papers;
 use folders::{FolderDto, Folders, PlaceDto, Spots};
@@ -150,6 +155,8 @@ pub struct Snapshot {
     pub problem: Option<&'static str>,
     pub heartbeat_ms: i64,
     pub config: Settings,
+    /// The coordinations created here, with what their prompt is made of. They are there even while the view is off.
+    pub made: Vec<Made>,
     #[serde(flatten)]
     body: Body,
 }
@@ -648,6 +655,8 @@ struct Shared {
     set_lock: Mutex<()>,
     /// Written by the worker and by the page's click, one at a time.
     journal: Mutex<Journal>,
+    /// Changed under `set_lock` only.
+    made: Mutex<Store>,
     #[cfg(test)]
     probe: Mutex<Option<Probe>>,
 }
@@ -697,6 +706,7 @@ impl Shared {
             problem: st.problem,
             heartbeat_ms: st.heartbeat,
             config: st.settings.clone(),
+            made: self.made_list(&st.settings),
             body: st.body.clone(),
         }
     }
@@ -744,6 +754,7 @@ impl Coord {
         };
         let enabled = settings.enabled && !invalid;
         let journal = Mutex::new(load_journal(&data.join("coordination-journal.json")));
+        let made = Mutex::new(made::load(&data.join("coordination-made.json")));
         let sh = Arc::new(Shared {
             live,
             data,
@@ -768,6 +779,7 @@ impl Coord {
             gen: AtomicU64::new(0),
             set_lock: Mutex::new(()),
             journal,
+            made,
             #[cfg(test)]
             probe: Mutex::new(None),
         });
@@ -927,19 +939,44 @@ impl Coord {
 
     /// Changes the settings and gives the new snapshot; the error is a `problem` code.
     pub fn set(&self, change: Value) -> Result<Snapshot, String> {
+        let _one = self.0.set_lock.lock().unwrap_or_else(|p| p.into_inner());
+        let next = apply_change(&self.settings_now()?, &change).ok_or_else(|| "settings_invalid".to_string())?;
+        self.apply(next, true)
+    }
+
+    /// The settings to start a change from. Called with `set_lock` held.
+    fn settings_now(&self) -> Result<Settings, String> {
+        let st = self.0.st();
+        if st.invalid {
+            // Repaired or removed by its owner meanwhile? The state itself moves once the change is accepted.
+            load_settings(&self.0.file()).ok_or_else(|| "settings_invalid".to_string())
+        } else {
+            Ok(st.settings.clone())
+        }
+    }
+
+    /// Something the page shows changed outside a round. `again`: the documents are looked at without waiting.
+    fn changed(&self, again: bool) -> Snapshot {
         let sh = &self.0;
-        let _one = sh.set_lock.lock().unwrap_or_else(|p| p.into_inner());
-        let cur = {
-            let st = sh.st();
-            if st.invalid {
-                // Repaired or removed by its owner meanwhile? The state itself moves once the change is accepted.
-                load_settings(&sh.file()).ok_or("settings_invalid")?
-            } else {
-                st.settings.clone()
-            }
+        let now = now_ms();
+        let snap = {
+            let mut st = sh.st();
+            st.force_full |= again;
+            st.revision += 1;
+            st.emit_pending = true;
+            sh.snapshot(&st, now)
         };
-        let next = apply_change(&cur, &change).ok_or_else(|| "settings_invalid".to_string())?;
-        if next.enabled {
+        sh.cv.notify_all();
+        self.flush_emit(now);
+        snap
+    }
+
+    /// Saves new settings and starts afresh with them. Called with `set_lock` held.
+    /// `check`: settings that cannot be read with are refused; without it, the problem they already had stays told.
+    fn apply(&self, next: Settings, check: bool) -> Result<Snapshot, String> {
+        let sh = &self.0;
+        let cur = self.settings_now()?;
+        if next.enabled && check {
             check_config(&next).map_err(String::from)?; // told at once and not saved, rather than found out later
         }
         if next != cur {
@@ -947,6 +984,8 @@ impl Coord {
                 log(&format!("coordination: settings not saved: {e}"));
                 "settings_invalid".to_string()
             })?;
+            sh.note_private(&cur); // told by the settings it was in, before a project leaves them
+            sh.note_private(&next);
         }
         let now_on = next.enabled;
         {
@@ -972,15 +1011,7 @@ impl Coord {
         } else {
             self.start();
         }
-        let now = now_ms();
-        let snap = {
-            let mut st = sh.st();
-            st.revision += 1;
-            st.emit_pending = true;
-            sh.snapshot(&st, now)
-        };
-        self.flush_emit(now);
-        Ok(snap)
+        Ok(self.changed(false))
     }
 }
 
@@ -1182,7 +1213,7 @@ impl Worker {
         if self.first == 0 {
             self.first = now;
         }
-        let privacy = Privacy::new(&private_words(&settings));
+        let privacy = self.sh.privacy(&settings);
         let checked = match check_config(&settings) {
             Ok(c) => c,
             Err(p) => {
@@ -1208,6 +1239,8 @@ impl Worker {
             let sh = self.sh.clone();
             let mut folders = std::mem::take(&mut self.folders);
             folders.scan(now, &settings, &checked, &privacy, &projects, open, &|| sh.gen.load(Ordering::SeqCst) != gen, &|| self.beat(gen));
+            let made = sh.made().list.clone();
+            folders.own(now, &settings, &checked, &privacy, &made, &|| self.beat(gen));
             self.folders = folders;
             self.last_docs = now;
             full = true;
@@ -1271,7 +1304,7 @@ impl Worker {
 
     /// What needs a look now, compared with what is already known; tells the windows what is new.
     fn alert(&mut self, gen: u64, now: i64, s: &Settings, pr: &Privacy, places: &Places, changes: &[Change]) {
-        let cards: Vec<alerts::Card> = self.folders.list.iter().map(|f| alerts::Card { key: &f.key, project: f.project.as_deref(), in_project: f.project.is_some(), files_ms: f.files.iter().map(|x| x.ms).filter(|t| *t <= now).max(), tidy: memcore_core::coord::papers::has_useless(&f.files.iter().filter(|x| x.size > 0).map(|x| x.name.as_str()).collect::<Vec<_>>(), f.info.level), info: &f.info }).collect();
+        let cards: Vec<alerts::Card> = self.folders.list.iter().map(|f| alerts::Card { key: &f.key, project: f.project.as_deref(), in_project: f.project.is_some(), files_ms: f.files.iter().map(|x| x.ms).filter(|t| *t <= now).max(), tidy: f.base != "files" && memcore_core::coord::papers::has_useless(&f.files.iter().filter(|x| x.size > 0).map(|x| x.name.as_str()).collect::<Vec<_>>(), f.info.level), info: &f.info }).collect();
         let value = |f: &Option<F<String>>| f.as_ref().map(|f| f.value.clone());
         let lines = self.missions.iter().map(|m| {
             let state = folder::state_of(&m.status.value, "");
@@ -1699,6 +1732,10 @@ impl Worker {
         st.problem = problem;
         st.body = body;
         st.spots = self.folders.spots.clone();
+        // A tile taken off while this round was reading does not come back.
+        let kept: HashSet<String> = self.sh.made().list.iter().map(|m| m.key.clone()).collect();
+        st.body.folders.retain(|f| f.base != "files" || kept.contains(&f.key));
+        self.sh.note_found(&st.body, &st.settings);
         if hash != st.hash {
             st.hash = hash;
             st.revision += 1;
@@ -1742,10 +1779,14 @@ mod tests {
     use super::*;
     #[path = "coord_folders_tests.rs"]
     mod folders_tests;
+    #[path = "coord_look_tests.rs"]
+    mod look_tests;
     #[path = "coord_alerts_tests.rs"]
     mod alerts_tests;
     #[path = "coord_papers_tests.rs"]
     mod papers_tests;
+    #[path = "coord_made_tests.rs"]
+    mod made_tests;
     const DAY_MS: i64 = 24 * 3_600_000;
     use crate::live::{Core, Emit, Paths};
     use std::sync::atomic::AtomicUsize;

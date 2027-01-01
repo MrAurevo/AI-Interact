@@ -1,7 +1,21 @@
 # Changelog
 
-## Unreleased
+## 2.1.0
 
+The Coordination view takes your project as it is: one click creates the job, and the files your AIs already share are used as they are.
+
+- **"Create" button**: "Start a coordination" now adds the project by itself and puts the tile of the job on the screen at once, numbered after
+  the project (`my-project-004`). Click the tile to copy the message for the lead AI, to change it or to remove it. Two projects with the same
+  name are no longer mixed up.
+- **Your own files, whatever their names**: tick the files your AIs already share, even a single one for everything. The tile, its progress bar
+  and its messages come from them, and no other file is created unless you want it. They may be outside the project.
+- **A whole folder**: give a folder instead of its files. Its texts are followed, those of the folders in it too, and a file added later
+  counts by itself.
+- **Fewer files**: a simple job uses one document, a standard one adds a report per partner.
+- **Take over what you already have**: when a project already has files to make several AIs work together, the Coordination view offers to go
+  on with them. "Start a coordination" lists the open missions, the follow-up documents and the rule files it found, and lets you go on with a
+  mission, use these files or have new ones created. The first screen and the settings can be filled in from an existing folder. Read-only.
+- The first screen of the Coordination view keeps what you typed when the window changes size.
 - The whole app is now in English and in French. The messages and documents prepared by the Coordination view follow the
   language of the interface, and it reads documents written in either language.
 - Translated too: the context gauge, scan results and project groups on the map, the face names, the compact window, the
@@ -9,7 +23,8 @@
 - File and project labels overlap less on the brain.
 - **Linux**: the app now builds and runs from this source. Tried on one PC (CachyOS, KDE Plasma, Wayland). Data goes to
   `~/.local/share/ai-interact`, undo uses the desktop trash, notifications go through the desktop, and network mounts are refused like
-  network drives on Windows. Not available there: running a project diagnosis and the folder window. See the README.
+  network drives on Windows. Not available there: running a project diagnosis, and the windows to choose a folder or files. See the README.
+  The new parts of the Coordination view were written for Linux too, but not tried there yet.
 - The prompt for macOS was checked again against the 2.0.0 code.
 - New demo video and picture in the README: they show the current brain styles and what 2.0.0 added.
 
