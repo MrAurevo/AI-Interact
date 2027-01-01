@@ -1,5 +1,34 @@
 # Changelog
 
+## 2.3.0
+
+Go on with a project where you left it, instead of starting again from nothing, and keep the same team for the mission that follows.
+
+- **New project or existing one**: "Start a coordination" opens on these two choices. A new project works as before; if the folder you give
+  already has a setup or conversations, the form says so and offers to continue it.
+- **Continue an existing project**: pick one of the projects that already have conversations, the latest first, or another folder. The team, the
+  agents, the rules and the follow-up files that are found are filled in. "What you want to do now" is optional: left empty, the message asks the
+  orchestrator to read the files, say where the project stands and propose what comes next. The less used fields are under "More options".
+- **Your conversations**: the Claude and Codex conversations of the project are listed by title and date. The latest one is suggested; you can
+  pick another or a new chat. One where an AI is at work is marked and never suggested. A conversation that goes on gets a shorter message.
+- **Open from the tile**: one button opens the conversation. A new chat opens in the project folder with the message already written: you only
+  have to send it. For a conversation that goes on, you paste the message. When the app of the AI cannot take it, you get a command to paste in
+  a terminal: it goes to the right folder and starts the program by its full path.
+- **Agents named in files only**: when the task table of a follow-up file names the same AI with several names in parentheses, such as
+  `Claude (backend)` and `Claude (tests)`, the tile shows one AI with these agents and the tasks each has finished.
+- **The next mission**: when a mission finishes, its card asks: **Wait for the next mission** or **Close**. A card that waits keeps its team
+  and gives a message that asks the orchestrator to prepare the next one; it takes its place once the orchestrator has written it. Only missions
+  that finish from now on ask, and nothing is written in your project.
+- **Reload**: a button next to ⚙ (or F5 / Ctrl+R) reads memories, code folders, settings and coordinations again without closing the app, and
+  brings you back to the same view. It installs nothing: a new version of the app still has to be started again.
+- Fixed: on a tile not started yet, the name of a private project typed in a role is now masked, as it is once the job runs.
+- Fixed: on a busy computer, the page could open before the program was ready and stay empty. The windows are now created once everything is
+  ready.
+- **Limits**: only the title and the date of a conversation are shown, never what was said. Nothing is listed for forbidden folders, and the
+  conversations of a private project are neither listed nor opened. Chats of the claude.ai and ChatGPT websites do not appear. Opening a
+  conversation relies on the Claude and Codex apps and may stop working after one of their updates. These new features have not been tried on
+  Linux yet.
+
 ## 2.2.0
 
 - **The team you already have**: "Start a coordination" reads how your project is set up and fills in the team by itself. One AI that gives work

@@ -11,6 +11,7 @@ pub mod folder_words;
 pub mod journal;
 pub mod locks;
 pub mod made;
+pub mod next;
 pub mod own;
 pub mod papers;
 pub mod porcelain;
@@ -73,6 +74,13 @@ pub struct Mission {
     pub status_text: Option<String>,
     pub installed: Option<F<String>>,
     pub disagreements: Vec<Disagreement>,
+    /// The mission whose place this one took, and what it has from it, as one line of a document does not say it (`next::Link`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<made::Mate>,
 }
 
 /// One declared project: a git repository the agents work in.

@@ -34,6 +34,13 @@ export function h(tag, props = {}, ...kids) {
   return e;
 }
 
+/** What a radio button listens to (`on` of `h`). One that the app ticked sends no `change` when it is used, and Space on it may not even
+ *  send a `click`: the owner who uses it still chose it. `ticked`: it was drawn ticked; `isChosen()`: it is the owner's choice already. */
+export function onPick(ticked, isChosen, pick) {
+  const confirm = () => { if (ticked && !isChosen()) pick(); };
+  return { change: pick, click: confirm, keydown: (e) => { if (e.key === ' ' && !e.repeat && !e.altKey && !e.ctrlKey && !e.metaKey) confirm(); } };
+}
+
 /** Assign text only when it changes (keeps the DOM untouched between identical refreshes). */
 export function setText(e, text) {
   if (e.textContent !== text) e.textContent = text;

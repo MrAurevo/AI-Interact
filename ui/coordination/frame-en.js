@@ -185,6 +185,52 @@ const START = {
     'Once the owner confirms that everything is finished, offer a clean-up, one time only: paths, sizes, reasons, documents to keep. Delete nothing without their explicit agreement on the list. Closing is not an agreement.',
   ],
   full: (path) => `If ${path} exists and you can read it, follow its rules too. For the identifier, the documents and where they are, this message is the one that counts.`,
+  // A project that goes on. `old` is for a new chat, which knows nothing of it. `ask`, `wait` and `first` stand for a request left empty.
+  // The rest is for a conversation that goes on: it knows the project, so only what is about working with several AIs is said.
+  go: {
+    old: 'This project is already under way: read its files and check where it stands before you act.',
+    ask: 'No precise request yet: I first want to know where the project stands.',
+    wait: 'Start by reading the follow-up files and the project. Tell the owner, in a few lines, where the project stands and what you suggest next, then wait for agreement. Before that agreement, start nothing: neither the steps that follow, nor any change.',
+    first: 'First, before anything else: say where the project stands, suggest what comes next, and wait for the owner’s agreement. Start nothing before that.',
+    you: (name) => `We go on with this conversation. You are ${name}, the orchestrator of this mission: you already know the project.`,
+    blocks: 'End your answer with one block to copy for each partner:',
+    keep: 'Do not overwrite, move or rename any existing document.',
+    // Same documents and same marks as the long steps (`steps`, `mine.steps`, `again.goOn`), said once and shortly.
+    steps: (a) => [
+      `The identifier of this mission is ${a.id}. All its documents go in ${a.folder}, and nowhere else: AI-Interact expects them there. ${START.go.keep}`,
+      'In a Git repository, the folder AI-Coordination must not go online: add it to the file given by “git rev-parse --git-path info/exclude”, then check with “git check-ignore”. If the check fails, write nothing and tell the owner.',
+      `Write this line above the table of tasks${a.central ? `, and also at the end of ${a.central}` : ''}, then keep its state and its date up to date:\n   ${START.mark(a)}\n   ${START.states}`,
+      'Write these documents. Table of tasks: Task, Owner, Result, Files, Depends on, Check, State. The instructions of each one are enough for a new conversation: work asked, files allowed and forbidden, checks, what counts as a success, where to write the results.',
+      a.alone ? START.crew.last : START.go.blocks,
+    ],
+    mine: (a) => [
+      `The mission ${a.id} is followed in ${a.many ? 'these files' : 'this file'}: read ${a.many ? 'them' : 'it'} again, things may have changed. Keep ${a.many ? 'their' : 'its'} form. Erase, move and rename nothing, and do not change the rules for the AIs.`,
+      `Add a section whose title contains ${a.id}: the request, the team, the reserved files, the rules of DURING THE WORK and of SAFETY, then one line per task with its AI and its state (to do, in progress, blocked, in review, done), in the form already used.${a.whole ? ` Each file used for this mission has ${a.id} in a title.` : ''}`,
+      ...(a.md ? [`In a .md file, add this line right under the title of the mission and keep it up to date:\n   ${START.mark(a)}\n   Accepted states: ready, in_progress, blocked, waiting_review, waiting_approval, completed, cancelled.`] : []),
+      `Write the instructions of each ${a.alone ? 'agent that has work' : 'AI'} so that a new conversation can work from ${a.many ? 'these files' : 'this file'} alone.`,
+      a.alone ? START.crew.last : START.go.blocks,
+    ],
+    goOn: (a) => [
+      `Read the documents of the mission in ${a.folder} again, they may have changed. ${a.named ? `Keep the identifier ${a.id}` : `Give it the identifier ${a.id}`}, the finished tasks, the decisions and the reserved files. Do nothing twice. ${START.go.keep}`,
+      'If this folder is in a Git repository, check with “git check-ignore” that it stays out of it. If not, tell the owner before you write in it.',
+      `Update the state and the date of the line of the mission${a.central ? `, also in ${a.central}` : ''}. If there is none, add it above the table of tasks:\n   ${START.mark(a)}\n   ${START.states}`,
+      a.alone ? START.crew.last : 'Update the instructions of each partner, then end your answer with one block to copy for each partner:',
+    ],
+  },
+  // A mission is finished and the same team takes the next one (next.js): said to a conversation that knows the project.
+  next: {
+    you: (name) => `You are ${name}, the orchestrator.`,
+    done: (id, title) => `${id || title ? `The mission ${[id, title].filter(Boolean).join(' ')}` : 'The mission before'} is finished.`,
+    prepare: (next) => (next ? `Prepare the next one, with a new number: the identifier ${next}, exactly.` : 'Prepare the next one, with a new identifier, never used before.'),
+    agents: (list) => `agents: ${list}`,
+    ask: 'If the owner has not said what they want for this new mission, ask and wait for the answer. Start nothing before that.',
+    team: 'Same team by default, not a fixed one: change an agent only if the work asks for it, tell the owner and write the team in the documents of the new mission.',
+    same: 'Keep the same organisation and the same kinds of documents. If the mission before had a folder of its own, create the one of the new mission beside it, named after its identifier; if one file holds everything, add a section to it whose title contains the new identifier.',
+    kept: (folder) => `The mission before stays as it is${folder ? ` (${folder})` : ''}: erase, move and rename nothing of it.`,
+    mark: 'Write this line above the table of tasks of the new mission (this is how AI-Interact tells it), then keep its state and its date up to date:',
+    git: 'In a Git repository, the folder AI-Coordination must not go online: check with “git check-ignore” before you write in it. If the check fails, write nothing and tell the owner.',
+    blocks: 'End your answer with one block to copy for each partner, as for the mission before.',
+  },
 };
 
 const SHORT = {

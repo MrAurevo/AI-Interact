@@ -65,11 +65,13 @@ fn main() {
             let paths = live::Paths::from_env().with_resource_dir(app.path().resource_dir().ok().as_deref());
             let (core, needs_backfill) = live::Core::open(paths)?;
             let live = live::Live::new(core, Arc::new(commands::TauriEmit(app.handle().clone())));
+            // Every state first, then the windows (created by `tray::setup`): a page calls commands as soon as its window exists.
             app.manage(live.clone());
             app.manage(coord::Coord::new(live.clone()));
             app.manage(projects::Projects::new(live.clone()));
             app.manage(web::WebState::default());
             app.manage(launch.clone());
+            app.manage(tray::Ui::new(&live)); // the last one: `on_second_launch` goes by it
             live::start_all(&live, needs_backfill);
             undo::start(&live);
             tray::setup(app.handle(), &launch)?;
@@ -93,6 +95,7 @@ fn main() {
             commands::get_health,
             commands::get_memory,
             commands::run_backfill,
+            commands::reload_app,
             commands::hooks_status,
             commands::hooks_info,
             commands::hooks_install,
@@ -145,8 +148,13 @@ fn main() {
             coord::crew::look_for_agents,
             coord::made::create_coordination,
             coord::made::forget_coordination,
+            coord::next::settle_coordination,
             coord::made::choose_coordination_files,
             coord::made::choose_coordination_dir,
+            coord::talks::list_coordination_projects,
+            coord::talks::list_coordination_talks,
+            coord::talks::open_coordination_talk,
+            coord::talks::coordination_talk_command,
             coord::papers::write_coordination_resume,
             coord::papers::list_coordination_papers,
             coord::papers::tidy_coordination_papers,
@@ -191,6 +199,9 @@ fn main() {
 /// A second launch: `--browser` makes this app serve (if not yet) and open the browser page;
 /// anything else shows the current window.
 fn on_second_launch(app: &tauri::AppHandle, argv: &[String]) {
+    if app.try_state::<tray::Ui>().is_none() {
+        return; // still starting: its own window is about to show
+    }
     let args = argv.get(1..).unwrap_or_default();
     match cli::parse_launch(args) {
         Ok(l) if l.browser => {

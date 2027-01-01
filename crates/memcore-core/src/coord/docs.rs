@@ -409,6 +409,9 @@ fn build(id: &str, a: Acc, cfg: &DocsCfg, skipped: &mut usize) -> Mission {
         status_text: None,
         installed: None,
         disagreements: Vec::new(),
+        after: None,
+        level: None,
+        members: Vec::new(),
     };
     if let Some((_, text, src)) = &a.heading {
         m.title = Some(fs(text, Origin::Declared, src));

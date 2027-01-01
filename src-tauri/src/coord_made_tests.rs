@@ -486,6 +486,60 @@ fn a_private_project_stays_private_after_it_left_the_settings() {
     assert_eq!((s.made[0].project.as_deref(), s.made[0].private, s.made[0].title.as_str()), (None, true, "[private]: redo the page"));
 }
 
+#[test]
+fn the_team_of_a_tile_names_no_private_project() {
+    let e = env();
+    let (c, p) = (on(&e), folder(&e, "atlas"));
+    let mut a = ask(&p, &[]);
+    (a.members[0].name, a.members[0].role) = ("Claude Hiddenplace".into(), "Pictures of Hiddenplace".into());
+    a.draft = serde_json::json!({ "what": "Do it", "agents": "Pictures of Hiddenplace" });
+    c.create(a).unwrap();
+    let mut projects = serde_json::to_value(&c.0.st().settings.projects).unwrap();
+    projects.as_array_mut().unwrap().push(serde_json::json!({ "label": "Hiddenplace", "path": text(&folder(&e, "Hiddenplace")), "private": true }));
+    c.set(serde_json::json!({ "projects": projects })).unwrap();
+    let s = look(&c);
+    let m = &s.made[0].members[0];
+    assert_eq!((m.name.as_str(), m.role.as_str(), m.lead), ("Claude [private]", "Pictures of [private]", true));
+    // The form opens again as it was typed, and what is kept is not changed.
+    assert_eq!(s.made[0].draft["agents"], "Pictures of Hiddenplace");
+    assert_eq!(c.0.made().list[0].members[0].role, "Pictures of Hiddenplace");
+}
+
+/// The conversation that goes on has a title of its own, which is the name of the tile when nothing was asked.
+#[test]
+fn a_private_tile_never_gives_the_title_of_its_conversation() {
+    let e = env();
+    let c = on(&e);
+    let p = folder(&e, "quiet");
+    let made = |title: &str, talk: Value| {
+        let mut a = ask(&p, &[]);
+        a.title = title.into();
+        a.draft = serde_json::json!({ "what": "", "talk": talk });
+        c.create(a).unwrap().key
+    };
+    let talk = |t: &str| serde_json::json!({ "ai": "Claude", "id": "x", "title": t });
+    let keys = [
+        made("“Blue fox plans”", talk("Blue fox plans")), made("Go on with Blue  Fox plans", talk("blue fox plans")), made("“Blue fox…”", talk("")),
+        made("The engine", talk("Blue fox plans, a.b@unit.example")), made("A new one", Value::Null),
+    ];
+    let shown = || keys.iter().map(|k| { let m = look(&c).made.into_iter().find(|m| m.key == *k).unwrap(); (m.title, m.draft["talk"]["title"].as_str().map(String::from)) }).collect::<Vec<_>>();
+    let open = shown();
+    assert_eq!(open[0], ("“Blue fox plans”".into(), Some("Blue fox plans".into())));
+    assert_eq!(open[3], ("The engine".into(), Some("Blue fox plans, [email]".into())));
+    // Made private afterwards: the project decides, whatever the tile was.
+    let mut projects = serde_json::to_value(&c.0.st().settings.projects).unwrap();
+    projects[0]["private"] = Value::Bool(true);
+    c.set(serde_json::json!({ "projects": projects })).unwrap();
+    let hidden = shown();
+    assert!(hidden.iter().all(|(_, t)| t.is_none()));
+    assert_eq!(hidden.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(), ["[private]-001", "[private]-002", "[private]-003", "The engine", "A new one"]);
+    assert!(!serde_json::to_string(&look(&c)).unwrap().to_lowercase().contains("blue fox"));
+    // What is kept is not changed: public again, the titles are back.
+    projects[0]["private"] = Value::Bool(false);
+    c.set(serde_json::json!({ "projects": projects })).unwrap();
+    assert_eq!(shown(), open);
+}
+
 /// The agents of an AI are kept with it, cut when they are too long or too many, and its tile shows what each one does.
 #[test]
 fn the_agents_of_an_ai_are_kept_and_followed() {

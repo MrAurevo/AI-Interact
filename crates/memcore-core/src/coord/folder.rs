@@ -4,7 +4,7 @@ use super::agents;
 use super::docs::parse_instant;
 use super::folder_words as w;
 use super::locks::{self, Entry};
-use super::made::{Made, Mate, MAX_AGENTS};
+use super::made::{Helper, Made, Mate, MAX_AGENTS};
 use super::privacy::Privacy;
 use regex::Regex;
 use serde::Serialize;
@@ -241,7 +241,7 @@ pub(super) fn mark(line: &str, kind: &str) -> Option<Mark> {
     let re = R.get_or_init(|| Regex::new(r#"([A-Za-z_]+)="([^"]*)""#).unwrap());
     Some(Mark { attrs: re.captures_iter(inner.split("-->").next().unwrap_or("")).map(|c| (c[1].to_lowercase(), c[2].to_string())).collect() })
 }
-fn good_id(id: &str) -> bool {
+pub(super) fn good_id(id: &str) -> bool {
     (1..=40).contains(&id.len()) && id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'.' | b'_'))
 }
 
@@ -306,11 +306,29 @@ fn tables(text: &str) -> Vec<(Vec<Option<&'static str>>, Vec<Vec<String>>)> {
     out
 }
 
+/// What the tables of lots of a document say of who does each.
+fn owner_cells(text: &str) -> Vec<String> {
+    let found = tables(text);
+    let of_lots = has_lots(&found);
+    let mut out = Vec::new();
+    for (cols, rows) in found {
+        let cols = as_lots(cols, of_lots);
+        let at = |k: &str| cols.iter().position(|c| *c == Some(k));
+        if let (Some(_), Some(_), Some(i)) = (at("lot"), at("state"), at("owner")) {
+            out.extend(rows.into_iter().take(MAX_LOTS).filter_map(|mut r| (i < r.len()).then(|| r.swap_remove(i))));
+        }
+    }
+    out
+}
+fn has_lots(found: &[(Vec<Option<&'static str>>, Vec<Vec<String>>)]) -> bool {
+    found.iter().any(|(c, _)| c.contains(&Some("lot")) && c.contains(&Some("state")))
+}
+
 /// The columns of a table of tasks written with other words. "Task | Who | State" is one when it says who does what, and when no table
 /// of the document has lots: a second table never counts the same work twice.
 fn as_lots(mut cols: Vec<Option<&'static str>>, lots_elsewhere: bool) -> Vec<Option<&'static str>> {
     let has = |cols: &[Option<&'static str>], k: &str| cols.contains(&Some(k));
-    let mut rename = |cols: &mut Vec<Option<&'static str>>, from: &str, to: &'static str| {
+    let rename = |cols: &mut Vec<Option<&'static str>>, from: &str, to: &'static str| {
         if let Some(c) = (!has(cols, to)).then(|| cols.iter_mut().find(|c| **c == Some(from))).flatten() {
             *c = Some(to);
         }
@@ -323,6 +341,89 @@ fn as_lots(mut cols: Vec<Option<&'static str>>, lots_elsewhere: bool) -> Vec<Opt
         rename(&mut cols, "task", "result");
     }
     cols
+}
+
+/// The agents that only the documents name. When the form gives none, an AI written with at least two different names between
+/// parentheses, "Claude (Engine)" and "Claude (Pages)", has these agents: it is one AI, and several are at work. A single one,
+/// "Codex (review)", stays what it does. `said`: the cells that say who does what. Empty when they name none.
+pub(super) fn named_crew(known: &[Mate], lead: &str, said: &[String]) -> Vec<Mate> {
+    if known.iter().any(|m| !m.agents.is_empty()) {
+        return Vec::new();
+    }
+    let mut crew = known.to_vec();
+    let lead = key_of(&w::name_role(lead).0);
+    for (ai, name) in said.iter().flat_map(|c| w::split_flat(c)).map(|n| w::name_role(&n)).filter_map(|(n, more)| Some((n, more?))) {
+        let (k, a) = (key_of(&ai), agents::key(&name));
+        let listed = crew.iter().position(|m| key_of(&m.name) == k);
+        // A state, a list of jobs, a number or a date say something else, and "dev (Claude)" is written the other way round.
+        let odd = a.is_empty() || name.chars().count() > 40 || name.split_whitespace().count() > 3 || !name.starts_with(char::is_alphabetic) || name.contains([',', ';', ':', '/', '+', '&'])
+            || w::lot_state(&name) != "unknown" || w::is_nobody(&name) || agents::ai_of(&name).is_some();
+        if odd || (listed.is_none() && agents::ai_of(&ai).is_none()) {
+            continue;
+        }
+        let i = listed.unwrap_or_else(|| {
+            crew.push(Mate { lead: k == lead, name: ai, ..Mate::default() });
+            crew.len() - 1
+        });
+        if crew[i].agents.len() < MAX_AGENTS && !crew[i].agents.iter().any(|h| agents::key(&h.name) == a) {
+            crew[i].agents.push(Helper { name, about: String::new() });
+        }
+    }
+    crew.iter_mut().filter(|m| m.agents.len() < 2).for_each(|m| m.agents.clear());
+    if crew.iter().any(|m| !m.agents.is_empty()) { crew } else { Vec::new() }
+}
+
+/// The same for a mission that follows another one: the agents its documents name win, and those of before stay for the AIs they say
+/// nothing of.
+pub(super) fn crew_after(before: &[Mate], lead: &str, said: &[String]) -> Vec<Mate> {
+    let bare: Vec<Mate> = before.iter().map(|m| Mate { agents: Vec::new(), ..m.clone() }).collect();
+    let mut crew = named_crew(&bare, lead, said);
+    for m in &mut crew {
+        let Some(old) = before.iter().find(|o| key_of(&o.name) == key_of(&m.name)) else { continue };
+        if m.agents.is_empty() {
+            m.agents = old.agents.clone();
+        }
+        for a in &mut m.agents {
+            a.about = old.agents.iter().find(|o| agents::key(&o.name) == agents::key(&a.name)).map(|o| o.about.clone()).unwrap_or_default();
+        }
+    }
+    crew
+}
+
+/// The documents say who takes part: several AIs, or somebody for each task. One AI on the line of the mission only leads it.
+pub(super) fn is_written(named: usize, lots: &[Lot]) -> bool {
+    named > 1 || (!lots.is_empty() && lots.iter().all(|l| !l.owners.is_empty()))
+}
+
+/// What the documents of a mission do not say, from the one whose place it took: the roles, the agents, the level, and the AIs as long
+/// as no team is written.
+pub fn fill(c: &mut Coordination, before: &[Mate], level: &str, owner_name: &str, pr: &Privacy) {
+    c.level = c.level.or_else(|| ["simple", "standard", "advanced"].into_iter().find(|l| *l == level));
+    let written = is_written(c.members.len(), &c.lots);
+    let mut team = Team { list: std::mem::take(&mut c.members), owner_name, pr, crew: before };
+    for m in before {
+        let key = key_of(&m.name);
+        let near: Vec<usize> = team.list.iter().enumerate().filter(|(_, x)| may_be_same(&x.key, &key)).map(|(i, _)| i).collect();
+        let at = near.iter().copied().find(|i| team.list[*i].key == key).or(near.first().copied().filter(|_| near.len() == 1));
+        let Some(i) = at.or_else(|| if written { None } else { team.place(&m.name) }) else { continue };
+        if team.list[i].role.is_none() && !m.role.is_empty() {
+            team.list[i].role = Some(pr.clean(&m.role));
+        }
+        if team.list[i].agents.is_empty() {
+            team.list[i].agents = hands_of(m, pr);
+        }
+        if m.lead && !team.list.iter().any(|x| x.lead) {
+            team.list[i].lead = true;
+        }
+    }
+    team.list.sort_by_key(|m| !m.lead);
+    c.members = team.list;
+}
+
+/// The agents an AI has, before its documents say what each does.
+fn hands_of(m: &Mate, pr: &Privacy) -> Vec<Hand> {
+    let named = m.agents.iter().take(MAX_AGENTS).filter(|h| !agents::key(&h.name).is_empty());
+    named.map(|h| Hand { key: agents::key(&h.name), name: pr.clean(&h.name), about: pr.clean(&h.about), state: "none", done: 0, total: 0 }).collect()
 }
 
 /// The place of an AI in the list, and the one of its agent when it is named.
@@ -459,10 +560,7 @@ impl Team<'_> {
         let name = if name == key || name.chars().all(|c| !c.is_uppercase()) { name_of(&key) } else { name };
         let near: Vec<&Mate> = self.crew.iter().filter(|m| may_be_same(&key_of(&m.name), &key)).collect();
         let mate = near.iter().find(|m| key_of(&m.name) == key).or(near.first().filter(|_| near.len() == 1));
-        let agents = mate.map_or(Vec::new(), |m| {
-            m.agents.iter().take(MAX_AGENTS).filter(|h| !agents::key(&h.name).is_empty())
-                .map(|h| Hand { key: agents::key(&h.name), name: self.pr.clean(&h.name), about: self.pr.clean(&h.about), state: "none", done: 0, total: 0 }).collect()
-        });
+        let agents = mate.map_or(Vec::new(), |m| hands_of(m, self.pr));
         self.list.push(Member {
             agents, key, name, role: None, lead: false, reviewer: false, state: "unknown", from: "none", done: 0, total: 0, mission: None, report: None, resume: None,
             replaces: None, report_state: None, report_ms: None, rev: None, note: None,
@@ -479,6 +577,10 @@ impl Team<'_> {
             return;
         }
         if let (Some(i), Some(r)) = (self.at(raw), role) {
+            // "Claude (Engine)" in a list of the team names its agent.
+            if self.hand(&r, Some(i)).is_some() {
+                return;
+            }
             let r = self.pr.clean(r.trim_matches(['*', ' ']));
             if self.list[i].role.is_none() && !r.is_empty() {
                 self.list[i].role = Some(r);
@@ -520,14 +622,16 @@ pub fn parse_with(docs: &[(String, String)], names: &[String], made: &[Made], ow
         }
         marks.push((String::new(), Mark { attrs: Vec::new() }));
     }
-    let crew = |id: &str| made.iter().find(|m| !id.is_empty() && m.id.eq_ignore_ascii_case(id)).map_or(&[][..], |m| &m.members[..]);
+    let crew = |id: &str| made.iter().find(|m| !id.is_empty() && m.id.eq_ignore_ascii_case(id)).map_or((&[][..], false), |m| (&m.members[..], m.inherited));
     marks.into_iter().map(|(id, m)| { let crew = crew(&id); one(id, &m, alone, docs, &main, names, crew, owner_name, pr, now) }).collect()
 }
 
 #[allow(clippy::too_many_arguments)]
-fn one(id: String, m: &Mark, alone: bool, docs: &[(String, String)], main: &[&str], names: &[String], crew: &[Mate], owner_name: &str, pr: &Privacy, now: i64) -> Coordination {
+fn one(id: String, m: &Mark, alone: bool, docs: &[(String, String)], main: &[&str], names: &[String], (crew, before): (&[Mate], bool), owner_name: &str, pr: &Privacy, now: i64) -> Coordination {
     let at = m.at(now);
-    let mut team = Team { list: Vec::new(), owner_name, pr, crew };
+    let who = main.iter().filter(|_| alone).map(|t| owner_cells(t)).find(|c| !c.is_empty()).unwrap_or_default();
+    let named = if before { crew_after(crew, m.get("owner"), &who) } else { named_crew(crew, m.get("owner"), &who) };
+    let mut team = Team { list: Vec::new(), owner_name, pr, crew: if named.is_empty() { crew } else { &named } };
     let mut lead = Some(m.get("owner").to_string()).filter(|s| !s.is_empty());
     let (mut level, mut heading) = (None, None);
     let mut project_name = Some(m.get("project").to_string()).filter(|p| !p.is_empty());
@@ -566,7 +670,7 @@ fn one(id: String, m: &Mark, alone: bool, docs: &[(String, String)], main: &[&st
         }
         let had = !lots.is_empty();
         let found = tables(t);
-        let of_lots = found.iter().any(|(c, _)| c.contains(&Some("lot")) && c.contains(&Some("state")));
+        let of_lots = has_lots(&found);
         for (cols, rows) in found {
             let cols = as_lots(cols, of_lots);
             let col = |row: &[String], k: &str| cols.iter().position(|c| *c == Some(k)).and_then(|i| row.get(i)).cloned().unwrap_or_default();
@@ -999,10 +1103,81 @@ mod tests {
     }
 
     /// The report of an agent is not the one of its AI, and the one of another AI still is.
+    /// `Claude: Engine 1/2 doing`: the agents of each AI.
+    fn hands(c: &Coordination) -> Vec<String> {
+        c.members.iter().flat_map(|m| m.agents.iter().map(|h| format!("{}: {} {}/{} {}", m.name, h.name, h.done, h.total, h.state))).collect()
+    }
+
+    #[test]
+    fn names_between_parentheses_are_the_agents_of_one_ai_even_without_a_form() {
+        let t = format!("# RIVER-07 | Un pont sur la rivière\n<!-- mission id=\"RIVER-07\" project=\"river\" status=\"in_progress\" owner=\"Claude\" title=\"Un pont\" updated=\"2026-12-26T10:00+01:00\" -->\n\nQui fait quoi : `EQUIPE.md`. Ici, seulement le travail, dans l'ordre.\n\n{HEAD}\
+| 1 | Claude (Maçon) | Maçon : Poser les piles | `stone/`, `base/` | aucune | les piles tiennent | En cours |\n\
+| 2 | Claude (Vitrail) | Vitrail : Les fenêtres | `glass/a.js` | aucune | tout est clair | Validée |\n\
+| 3 | Claude (Relecture) | Relecture : Défauts classés | aucun | 1, 2 | chacun vérifié | En attente |\n\
+| 4 | Claude (Orchestrator) | Orchestrator : Résultat montré à Aurore | aucun | 3 | tout repasse | En attente |\n\
+| 5 | Claude (vitrail) | Vitrail : Un bouton, avec Maçon | `glass/b.js` | aucune | on reste au même endroit | En cours |\n\
+| 6 | Codex (relecture) | Un autre regard | aucun | 5 | fait | En attente |\n\
+| 7 | Maçon | Maçon : Le parapet | aucun | 1 | fait | En attente |\n\nProchaine action : lots 1 et 5, par Maçon et Vitrail.\n");
+        let c = &read(&[("TASKS.md", &t), ("REGLES.md", "# Règles\n\n- Pilote : Claude. Participants : Claude (Maçon), Claude (Vitrail), Codex (relecture)\n")])[0];
+        assert_eq!(c.members.iter().map(|m| (m.name.as_str(), m.lead, m.total)).collect::<Vec<_>>(), [("Claude", true, 6), ("Codex", false, 1)]);
+        assert_eq!(hands(c), ["Claude: Maçon 0/2 doing", "Claude: Vitrail 1/2 doing", "Claude: Relecture 0/1 waiting", "Claude: Orchestrator 0/1 waiting"]);
+        assert_eq!((c.lots[0].owners.clone(), c.lots[0].agents[0].name.as_str(), c.lots[6].agents[0].name.as_str()), (vec!["CLAUDE".to_string()], "Maçon", "Maçon"));
+        assert!(c.lots[5].agents.is_empty());
+        assert_eq!((member(c, "CLAUDE").role.as_deref(), member(c, "CODEX").role.as_deref()), (None, Some("relecture")));
+    }
+
+    #[test]
+    fn what_stands_between_parentheses_is_not_always_an_agent() {
+        let none = |rows: &[&str]| {
+            let rows: String = rows.iter().enumerate().map(|(i, who)| format!("| {i} | {who} | a | x | - | ok | En cours |\n")).collect();
+            let c = read(&[("TASKS.md", &tasks("status=\"in_progress\"", "2026-12-26T10:00+01:00", &rows))]).remove(0);
+            assert_eq!(hands(&c), Vec::<String>::new(), "{rows}");
+            c
+        };
+        // One name, however often it comes back, is what it does.
+        none(&["Codex (relecture)", "Codex (Relecture)", "Claude (moteur)"]);
+        // A state, a time, a list of jobs, or an AI.
+        none(&["Codex (terminé)", "Codex (en cours)", "Codex (2 h)", "Codex (12)", "Codex (code, tests)", "Codex (Claude)"]);
+        // People are no AI with agents.
+        none(&["Aurore (accord)", "Aurore (choix)", "Camille (matin)", "Camille (soir)"]);
+        // Two sessions of the same AI are two.
+        assert_eq!(none(&["Claude 1 (moteur)", "Claude 2 (page)"]).members.len(), 3);
+    }
+
+    #[test]
+    fn a_form_without_agents_gets_those_of_the_documents_and_one_with_agents_stays_as_it_is() {
+        let t = tasks("status=\"in_progress\"", "2026-12-26T10:00+01:00", "| 1 | Claude (Maçon) | a | x | - | ok | Validée |\n| 2 | Claude (Vitrail) | b | x | - | ok | En cours |\n| 3 | Codex (essais) | c | x | - | ok | En cours |\n| 4 | Codex (plans) | c | x | - | ok | En cours |\n");
+        let c = with(vec![mate("Claude", true, &[]), mate("Codex", false, &[])], &[("TASKS.md", &t)]);
+        assert_eq!(hands(&c), ["Claude: Maçon 1/1 validated", "Claude: Vitrail 0/1 doing", "Codex: essais 0/1 doing", "Codex: plans 0/1 doing"]);
+        let c = with(vec![mate("Claude", true, &["Maçon"]), mate("Codex", false, &[])], &[("TASKS.md", &t)]);
+        assert_eq!(hands(&c), ["Claude: Maçon 1/1 validated"]);
+    }
+
     #[test]
     fn a_document_of_an_agent_is_not_the_one_of_its_ai() {
         let t = tasks("status=\"in_progress\"", "2026-12-26T10:00+01:00", "| 1 | Claude (dev) | a | x | - | ok | En cours |\n");
         let c = with(vec![mate("Claude", true, &["dev"]), mate("Codex", false, &[])], &[("TASKS.md", &t), ("RETOUR-DEV.md", ""), ("RETOUR-CODEX.md", "")]);
         assert_eq!(c.members.iter().map(|m| (m.key.as_str(), m.report.as_deref())).collect::<Vec<_>>(), [("CLAUDE", None), ("CODEX", Some("RETOUR-CODEX.md"))]);
+    }
+
+    #[test]
+    fn what_a_new_mission_does_not_say_comes_from_the_one_before() {
+        let mate = |name: &str, role: &str, lead: bool, agents: &[&str]| Mate { name: name.into(), role: role.into(), lead, agents: agents.iter().map(|a| Helper { name: a.to_string(), about: "before".into() }).collect() };
+        let before = vec![mate("Claude", "Pictures", true, &["dev", "tests"]), mate("Codex", "Sound", false, &[])];
+        let read = |t: &str| {
+            let made = [Made { id: "FILMS-02".into(), members: before.clone(), inherited: true, ..Default::default() }];
+            let docs = [("MISSION.md".to_string(), format!("<!-- mission id=\"FILMS-02\" status=\"in_progress\" owner=\"Claude\" -->\n{t}"))];
+            let mut c = parse_with(&docs, &["MISSION.md".into()], &made, "", &Privacy::default(), 1_798_300_000_000).remove(0);
+            fill(&mut c, &before, "advanced", "", &Privacy::default());
+            c
+        };
+        let team = |c: &Coordination| c.members.iter().map(|m| format!("{}{}: {} [{}]", m.name, if m.lead { "*" } else { "" }, m.role.as_deref().unwrap_or("-"), m.agents.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(" "))).collect::<Vec<_>>();
+        let c = read("# The sea\n");
+        assert_eq!((team(&c), c.level), (vec!["Claude*: Pictures [dev tests]".to_string(), "Codex: Sound []".into()], Some("advanced")));
+        // The documents name who takes part, what they do, their agents and the level: they win.
+        let c = read("Niveau : simple\n\n| Lot | Responsable | État |\n|---|---|---|\n| 1 | Claude (dev) | en cours |\n| 2 | Claude (painter) | en cours |\n| 3 | Gemini | à faire |\n");
+        assert_eq!((team(&c), c.level), (vec!["Claude*: Pictures [dev painter]".to_string(), "Gemini: - []".into()], Some("simple")));
+        // One AI alone for every task is a team as well.
+        assert_eq!(team(&read("| Lot | Responsable | État |\n|---|---|---|\n| 1 | Claude | en cours |\n")), ["Claude*: Pictures [dev tests]"]);
     }
 }

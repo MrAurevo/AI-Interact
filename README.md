@@ -82,6 +82,9 @@ finished and pushed further.
 - **Map.** The same memories without 3D: one bubble per project, or a list to sort.
 - **Session card** (click a face): what the session changed, whether it is really done, what it waits for, and what needs care.
 - **Coordination** (off until you turn it on): several AIs on one job, who does what and what waits for you.
+- **Reload** (next to ⚙, or **F5** / **Ctrl+R**): reads memories, code folders, settings and coordinations again without closing the app, and
+  brings you back to the same view. It asks before dropping a coordination or coordination settings you have not saved yet; text typed elsewhere
+  is not kept. It installs nothing: a new version still has to be started again. In browser mode, use the browser's own reload.
 - **Side panel.** Three tabs:
   - **Activity**: what the AI is doing right now, files written today, live sessions with their context
     gauge (how full each session's context window is);
@@ -112,11 +115,12 @@ folders. A console shows the progress live, and the report is saved with its pat
 |---|---|---|
 | **Reads** | `~/.claude/projects/**` | Memory files. From session transcripts: paths, timestamps, session and tool ids, session titles, model name and token counts. **Never message content.** |
 | **Reads** | `CLAUDE.md` files loaded by Claude Code | To draw the rule rings. |
-| **Reads** | The Claude app's list of Code sessions (`claude-code-sessions`) | Only when you press **Go to session** on a face: the session id and its last activity, to open the right session. |
+| **Reads** | The Claude app's list of Code sessions (`claude-code-sessions`) | When you press **Go to session** on a face: the session id and its last activity, to open the right session. When you [continue a project](#coordination-several-ais-on-one-job): the conversation ids and titles. |
+| **Reads** | Claude Code and Codex conversations (`~/.claude/projects`, `~/.codex`) | Only for **Start a coordination** and the button of its tiles: which projects have conversations, and for each its title, date, folder and where it was started. **Never what was said.** |
 | **Reads** | Your code folders | File names, sizes and line counts. Never sent anywhere. |
 | **Reads** | Coordination documents | Only when the [Coordination view](#coordination-several-ais-on-one-job) is on: known file names in the folders you named, and `git status` of the projects you listed. |
 | **Reads** | The agents you described | Only while you fill in **Start a coordination** or its settings: the files of your agents, in the project, in the folders you add and in your home folder (`~/.claude/agents`, `~/.codex/agents`...), and the rule files of the project (`CLAUDE.md`, `AGENTS.md`...). Only the names and one short line on each agent are kept, for those you choose. |
-| **Writes** | `%LOCALAPPDATA%\AI-Interact\` | Its own data: `settings.json`, `events.jsonl`, `backups\`, `bin\`, `reports\`, `gitleaks.toml`, and `diagnostic.jsonl` if you turn the [diagnostic trace](SECURITY.md#hardening) on. Also `resume.json` (Where was I?), `rules.json` (My rules), `coordination.json` and `coordination-journal.json`, `projects.json`, and `undo\` (copies of your files, only when Undo is on). |
+| **Writes** | `%LOCALAPPDATA%\AI-Interact\` | Its own data: `settings.json`, `events.jsonl`, `backups\`, `bin\`, `reports\`, `gitleaks.toml`, and `diagnostic.jsonl` if you turn the [diagnostic trace](SECURITY.md#hardening) on. Also `resume.json` (Where was I?), `rules.json` (My rules), `coordination.json`, `coordination-journal.json` and `coordination-made.json` (the tiles you created, what you chose for finished missions, and the title of the conversation you picked, except for a private project), `projects.json`, and `undo\` (copies of your files, only when Undo is on). |
 | **Writes** | `~/.claude/settings.json` | **Only** when you press Install / Repair / Remove hooks, and always after a backup in `%LOCALAPPDATA%\AI-Interact\backups\`. |
 | **Writes** | Your project folders | **Only on your click**: **Put back** and **Undo this** ([Undo](#undo-what-the-ai-did)), a takeover document you confirm, or coordination documents you send to the Recycle Bin ([Coordination](#coordination-several-ais-on-one-job)). |
 | **Writes** | A new folder you choose | Only for **Take the memory to another PC**. |
@@ -169,7 +173,7 @@ You get:
 |---|---|
 | `target\release\ai-interact.exe` | The app. Runs as is, nothing to install. |
 | `target\release\ai-interact-hook.exe` | The hook relay your AIs call (see [The hooks](#the-hooks)). |
-| `target\release\bundle\nsis\AI-Interact_2.2.0_x64-setup.exe` | An optional installer (per user, Start menu entry). |
+| `target\release\bundle\nsis\AI-Interact_2.3.0_x64-setup.exe` | An optional installer (per user, Start menu entry). |
 
 Nothing is code-signed: if you run the installer, Windows SmartScreen may ask you to confirm
 (**More info → Run anyway**). Running `target\release\ai-interact.exe` directly avoids the installer altogether.
@@ -462,7 +466,8 @@ Turn the view on first, in the desktop app: name the coordination folder, the pr
 folder**, which is never read. **You already have files your AIs use to work together?** Choose their folder on that first screen: the app
 looks at it once, tells what it found and fills in the settings. Nothing in it is changed.
 
-1. **Start a coordination**: describe the job, choose the folder, the AIs, their roles and the level (simple, standard, advanced), then press
+1. **Start a coordination**: choose **New project** or [**Continue an existing project**](#continue-a-project-you-already-have). For a new one,
+   describe the job, choose the folder, the AIs, their roles and the level (simple, standard, advanced), then press
    **Create**. The project is added to the list and the tile of the job appears (`my-project-004`). Click it, copy its message into a conversation
    of the orchestrator, the AI that gives the work and checks it. That AI writes the documents, not the app.
    **New project, or one already set up?** The form tells you what it found: a team, rules, a follow-up of the work. Only what is missing is created.
@@ -478,15 +483,52 @@ looks at it once, tells what it found and fills in the settings. Nothing in it i
    For example, Claude is the orchestrator and Codex reviews, or the other way round. Paste the short message of the orchestrator into the other AI, then
    paste its short reply back. The full instructions and the review stay in the project folder.
 2. **Cards**: one per job. Who does what, agents included, finished tasks, what waits for a decision, and the one-sentence message to pass on.
+   Agents named only in your files show too: `Claude (backend)` and `Claude (tests)` in the "who" column of a task table are one Claude with two
+   agents.
    For an AI that cannot read this disk, **Prepare for …** gathers the documents in one text and lists what looks sensitive in it.
    Read it before you send it.
 3. **To check** (figure at the top): a report with no follow-up recorded, two AIs with the same files, a job without news. Notifications are optional.
 4. **Go on or hand over**: a document for a new conversation or another AI. You see it and correct it first.
 5. **Closing**, then **Clean up the documents**: nothing is ticked at first, and what you tick goes to the Recycle Bin.
 
+### Continue a project you already have
+
+Pick one of the projects that already have Claude or Codex conversations, the latest first, or choose another folder. What the app finds is
+filled in: team, agents, rules and follow-up files. Its conversations are listed by title and date (the 60 latest). The latest one of the
+orchestrator's AI where no AI is at work is suggested and already picked; you can take another or a **new chat**. What you want to do now is optional: left empty, the message asks the orchestrator to read the
+files, say where the project stands and propose what comes next.
+
+When the orchestrator is Claude or Codex, the tile then has a button to open the conversation:
+
+| You picked | What happens |
+|---|---|
+| A new chat | The app of Claude or Codex opens in the project folder with the message written. You send it. |
+| A conversation of the app | It opens. You paste the message. |
+| A Claude conversation of a terminal | Claude Code's own command brings it into the Claude app. You paste the message. |
+| The app of the AI cannot take it | You get a command to paste in a terminal: it goes to the right folder and starts the program by its full path. |
+
+A message too long for a link is copied instead, and the folder opens on its own. Opening relies on links and commands of the Claude and Codex
+apps: an update of theirs may break it, and the message can always be copied and pasted by hand.
+
+Limits: only the title and the date of a conversation are shown. Nothing is listed for forbidden folders, the conversations of a private
+project are neither listed nor opened (a new chat still is), and the chats of the claude.ai and ChatGPT websites do not appear. The app reads
+only the start and the end of a conversation file, so one that only passed through a private folder in between is not noticed.
+
+### The next mission, same team
+
+When a mission finishes, its card stays and offers two choices, which you can change later:
+
+- **Wait for the next mission**: the card keeps the project, the AIs, their agents and roles, and gives a message that asks the orchestrator to
+  prepare the next mission under a new number. It takes the card's place once the orchestrator has written it; the old one is filed with the
+  finished ones. If several new missions appear and none has the same letters, each gets its own card and the app does not choose.
+- **Close**: the card is filed with the finished ones.
+
+Only missions that finish from now on ask; cancelled ones do not. Nothing is written in your project, and the app starts nothing. While a
+document cannot be read (locked, on a disk that is away, access refused), the next mission may not be recognised.
+
 Good to know:
 
-- The app sends nothing, starts no AI and never closes a job. A percentage counts finished tasks; without a clear count there is none.
+- The app sends nothing to an AI and never closes a job on its own. It opens the app of an AI only when you press the button on a tile. A percentage counts finished tasks; without a clear count there is none.
 - The messages and documents it prepares follow the language of the interface, English or French. You can edit them before copying.
   Documents written in either language are read. The file names stay the same in both (`REGLES.md`, `RETOUR-….md`, `BILAN.md`).
 - Emergency stop: create an empty file `%LOCALAPPDATA%\AI-Interact\coordination.off`.
@@ -676,7 +718,8 @@ the assistant must not touch.
 
 **Linux** builds from this repository. It was tried on one PC so far: CachyOS (Arch family), KDE Plasma, Wayland. There, the
 window, the tray icon, the corner window, the hooks with a real Claude Code session and the trash worked, and the automatic tests
-pass. Other distributions and desktops have not been tried.
+pass. Other distributions and desktops have not been tried. What 2.3.0 added (continuing a project, opening a conversation, the next mission,
+Reload) has not been tried on Linux yet.
 
 Install [Rust](https://rustup.rs/), then the [Tauri prerequisites for your distribution](https://v2.tauri.app/start/prerequisites/)
 (WebKitGTK 4.1, AppIndicator, build tools). Undo and tidying also need `gio`, which comes with GLib. Then:

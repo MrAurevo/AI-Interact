@@ -3,7 +3,7 @@
 // Pure (no DOM), tested by tests/js/coordination-start.test.mjs. Nothing here creates a file: the orchestrator does, once the owner
 // has pasted the message. The message is in the language of the app (frame-en.js, frame-fr.js). What the button "Create" sends, and
 // the draft it keeps for the tile, are in create.js.
-import { agentsOf, chosenOf, standing } from './crew.js';
+import { agentsOf, chosenOf, isAi, leadOf, standing } from './crew.js';
 import { frameOf } from './frame-en.js';
 import { SIZE_WORDS } from './frame-fr.js';
 
@@ -21,10 +21,12 @@ export const member = (base, name, custom = false) => ({ id: ++lastId, base, nam
  *  (`{ path, n, on }`: how many texts it had, and whether it is ticked), and `only`: no other document is created.
  *  `edit`: the tile whose message is written again, `{ key, id, folder }`. `crew`: the AIs and the agents already there (crew.js),
  *  `picked`: the agents the owner ticked or not (`{ id: true | false }`), `agentDirs`: the folders given because they hold agents, and
- *  `mine`: the owner changed the team, so nothing found changes it again. */
+ *  `mine`: the owner changed the team, so nothing found changes it again. `start`: null on the first screen, 'new' for a new project,
+ *  'go' to continue one. `talks`: what `list_coordination_talks` last gave for this folder, never kept in a tile. `talk`: the
+ *  conversation to go on with, as the owner chose it: null (the suggested one), 'new' or one of the list. */
 export function newDraft() {
   const team = [member('Claude', 'Claude'), member('Codex', 'Codex')];
-  return { name: '', path: '', what: '', level: null, team, lead: team[0].id, notes: '', limits: '', checks: '', private: false, seen: null, reuse: null, before: null, files: [], added: [], dirs: [], only: true, edit: null, crew: null, picked: {}, agentDirs: [], mine: false };
+  return { name: '', path: '', what: '', level: null, team, lead: team[0].id, notes: '', limits: '', checks: '', private: false, seen: null, reuse: null, before: null, files: [], added: [], dirs: [], only: true, edit: null, crew: null, picked: {}, agentDirs: [], mine: false, start: null, talks: null, talk: null };
 }
 /** The folders of the owner that are followed whole, as full paths. */
 export const dirsOf = (draft) => draft.dirs.filter((d) => d.on).map((d) => d.path);
@@ -79,6 +81,48 @@ export function suggestLevel(draft) {
 }
 export const levelOf = (draft) => draft.level ?? suggestLevel(draft).level;
 
+/** The AIs whose conversations the app lists and opens. */
+const TALK_AIS = ['Claude', 'Codex'];
+export const isTalkAi = (ai) => TALK_AIS.includes(ai);
+/** `8-4-4-4-12` hexadecimal digits and nothing else, as in the app: an identifier goes into a link and on a command line. */
+export const isTalkId = (id) => typeof id === 'string' && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id);
+
+export const isGoing = (draft) => draft.start === 'go';
+/** The AI of the orchestrator when its conversations can be opened: 'Claude', 'Codex' or ''. */
+export function leadAi(draft) {
+  const lead = leadOf(draft);
+  return TALK_AIS.find((ai) => isAi(lead, ai)) ?? '';
+}
+/** The latest conversation of the AI that leads where nobody is at work, or null. A busy one can still be chosen. */
+export function bestTalk(draft) {
+  const ai = leadAi(draft);
+  return (draft.talks?.talks ?? []).filter((t) => t.ai === ai && !t.busy).reduce((best, t) => (!best || t.lastMs > best.lastMs ? t : best), null);
+}
+/** The conversation the orchestrator goes on in: one of the list, or `{ ai, id: '' }` for a new chat. Null when its AI has none to
+ *  open. A new project and a private one always start in a new chat: nothing of the conversations of a private project is used. */
+export function talkOf(draft) {
+  const ai = leadAi(draft);
+  if (!ai) return null;
+  const fresh = { ai, id: '' };
+  if (!isGoing(draft) || draft.private || draft.talks?.private || draft.talk === 'new') return fresh;
+  // A chosen one stays chosen when the list no longer shows it; the list has its title of now.
+  const chosen = draft.talk?.ai === ai ? draft.talk : null;
+  if (chosen) return draft.talks?.talks.find((t) => t.ai === ai && t.id === chosen.id) ?? chosen;
+  return bestTalk(draft) ?? fresh;
+}
+/** The owner chose a conversation, or 'new'. One of another AI makes that AI the orchestrator, with a row of its own when it has none. */
+export function pickTalk(draft, talk) {
+  if (talk === 'new') { draft.talk = 'new'; return; }
+  if (!isTalkAi(talk?.ai)) return;
+  draft.talk = talk;
+  if (leadAi(draft) === talk.ai) return;
+  if (!draft.team.some((m) => isAi(m, talk.ai))) addMember(draft, talk.ai);
+  draft.lead = draft.team.find((m) => isAi(m, talk.ai)).id;
+  draft.mine = true;
+}
+/** Another folder: its conversations are not these. */
+export function forgetTalks(draft) { draft.talks = null; draft.talk = null; }
+
 /** What is missing before the coordination can be created, in the order of the form: `[{ field, key }]`. */
 export function problems(draft) {
   const out = [], path = cleanPath(draft.path);
@@ -87,8 +131,8 @@ export function problems(draft) {
   const kind = draft.reuse?.kind;
   if (!kind && (draft.seen?.places.length || draft.seen?.missions.length)) out.push({ field: 'reuse', key: 'needChoice' });
   if (kind === 'files' && !draft.files.length && !dirsOf(draft).length) out.push({ field: 'reuse', key: 'needFiles' });
-  // A mission that goes on already has its request.
-  if (!clean(draft.what) && kind !== 'mission') out.push({ field: 'what', key: 'needWhat' });
+  // A mission that goes on already has its request, and a project that goes on may have none: the orchestrator then says where it is.
+  if (!clean(draft.what) && kind !== 'mission' && !isGoing(draft)) out.push({ field: 'what', key: 'needWhat' });
   // One AI with agents of its own is already several at work. The one that only says how to orchestrate is its own part.
   const works = (list) => list.some((a) => !a.leads), [one] = draft.team;
   if (draft.team.length < 2 && !(one && works(chosenOf(draft, one)))) out.push({ field: 'team', key: one && works(agentsOf(draft, one)) ? 'needAgent' : 'needTeam' });
@@ -165,17 +209,22 @@ export function composeStart(draft, { ownerName = '', root = '', lang = 'en', id
     if (going) { const d = docIn(there, m.name); return [d.own ? F.short : F.shortIn(nameOf(m)), join(folder, d.doc)]; }
     return level === 'advanced' ? [F.short, join(folder, `MISSION-${fileName(m.name) || F.ai}.md`)] : [F.shortIn(nameOf(m)), join(folder, 'MISSION.md')];
   };
-  const steps = going ? F.again.goOn(args) : files ? F.mine.steps(args) : F.steps(args);
+  // A project that goes on may have no request yet: the orchestrator then says where it stands and waits. In a conversation of its
+  // own it already knows the project, so the message only says what working with the others takes.
+  const on = isGoing(draft), more = !!talkOf(draft)?.id, wait = on && !clean(draft.what);
+  const asked = clean(draft.what) || (wait ? F.go.ask : going ? F.again.request(line(going.id)) : F.todo);
+  const long = going ? F.again.goOn : files ? F.mine.steps : F.steps, short = going ? F.go.goOn : files ? F.go.mine : F.go.steps;
+  const steps = [...(wait ? [F.go.wait] : []), ...(more ? short : long)(args)];
   const reports = alone ? F.reportIn.alone : files || (!going && level === 'simple') ? F.reportIn.shared : going ? F.reportIn.either : F.reportIn.own;
   const workers = hands.filter((a) => !a.leads);
   const [owner1, first] = [...mates].flatMap(([m, list]) => list.filter((a) => !a.leads || list.length === 1).map((a) => [m, a]))[0] ?? [];
   const crew = first ? ['', F.crew.title, ...bullets(F.crew.lines({ role: hands.filter((a) => a.leads).map((a) => line(a.name)).join(', '), example: by(owner1, first), partners: others.some((m) => mates.get(m).length) }))] : [];
   return [
-    F.you(nameOf(lead)),
-    '', F.project, line(draft.name) || F.todo, path,
-    '', `${F.request}${owner ? ` (${owner})` : ''}`, clean(draft.what) || (going ? F.again.request(line(going.id)) : F.todo),
+    more ? F.go.you(nameOf(lead)) : F.you(nameOf(lead)),
+    '', F.project, line(draft.name) || F.todo, ...(more ? [] : [path, ...(on ? [F.go.old] : [])]),
+    '', `${F.request}${owner ? ` (${owner})` : ''}`, asked,
     ...(files ? ['', F.mine.title, draft.only ? F.mine.only : dirs.length ? F.mine.moreIn : F.mine.more, ...bullets([...files, ...dirs.map(F.mine.whole)])] : []),
-    ...already(F, draft, path, going),
+    ...(more ? [] : already(F, draft, path, going)),
     '', F.team, ...[lead, ...others].flatMap((m) => [`- ${nameOf(m)}${F.colon}${m === lead ? `${F.lead}${line(m.role) ? `, ${line(m.role)}` : ''}` : line(m.role) || F.free}`, ...crewLines(F, mates.get(m))]),
     ...crew,
     ...block(F.notes, draft.notes), ...block(F.limits, draft.limits), ...block(F.checks, draft.checks),
@@ -183,9 +232,10 @@ export function composeStart(draft, { ownerName = '', root = '', lang = 'en', id
     '', F.before, ...steps.map((s, i) => `${i + 1}. ${s}`),
     ...others.map((m) => pass(m).map((l) => `   ${l}`).join('\n')),
     // With no other AI, there is no message to carry from one to the other.
-    '', F.during, ...bullets([F.duringLines[0], reports, ...(alone ? [F.duringLines[2]] : F.duringLines.slice(1))]), '', F.safety, ...bullets(F.safetyLines), '', F.end, ...bullets(F.endLines),
+    '', F.during, ...bullets([F.duringLines[0], reports, ...(alone || more ? [F.duringLines[2]] : F.duringLines.slice(1))]), '', F.safety, ...bullets(F.safetyLines), '', F.end, ...bullets(F.endLines),
     ...(central ? ['', F.full(join(central, 'BINOME.md'))] : []),
     // The team comes last, on purpose: it is what the AI has read most recently when it starts.
-    '', F.start, F.you(nameOf(lead)), ...(others.length ? [F.withWhom(listed(F, others.map(nameOf)))] : []), ...(workers.length ? [F.crew[alone ? 'alone' : 'yours'](some(F, workers))] : []),
+    ...(more ? [] : ['', F.start, F.you(nameOf(lead)), ...(others.length ? [F.withWhom(listed(F, others.map(nameOf)))] : []), ...(workers.length ? [F.crew[alone ? 'alone' : 'yours'](some(F, workers))] : [])]),
+    ...(wait ? ['', F.go.first] : []),
   ].join('\n');
 }

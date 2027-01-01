@@ -147,6 +147,20 @@ fn locks_of_a_folder_take_any_ai_and_a_replaced_one_is_told() {
 }
 
 #[test]
+fn a_file_held_by_an_agent_is_held_by_its_ai() {
+    let rows = "| 1 | Claude (Maçon) | a | `src/a.rs` | - | ok | En cours |\n| 2 | Claude (Vitrail) | b | `src/b.rs` | - | ok | En cours |\n| 3 | Codex | c | `src/c.rs` | - | ok | En cours |\n";
+    let with = |locks: &str| {
+        let c = read(&[("TASKS.md", &docs("HUB-1", "in_progress", "2026-12-26T10:00+01:00", rows)), ("LOCKS.json", locks)]);
+        alerts(vec![card("k", &c)], NONE).iter().filter(|a| a.kind == "clash").map(|a| (a.who.clone(), a.files.clone())).collect::<Vec<_>>()
+    };
+    assert_eq!(with("{\"Claude (Maçon)\":[\"src/a.rs\"],\"Vitrail\":[\"src/b.rs\"],\"CODEX\":[\"src/c.rs\"]}"), []);
+    // Another AI is still told.
+    let l = with("{\"Claude (Maçon)\":[\"src/c.rs\"]}");
+    assert_eq!(l.len(), 1);
+    assert!(l[0].0.contains(&"Claude".to_string()) && l[0].0.contains(&"Codex".to_string()));
+}
+
+#[test]
 fn work_started_too_early_and_work_going_on_during_an_integration_are_possible_risks() {
     let c = today("| 1 | Codex | a | `a.rs` | - | ok | En cours |\n| 2 | Gemini | b | `b.rs` | 1 | ok | En cours |\n| 3 | Claude | Intégration | `c.rs` | 2 | ok | En cours |\n| 10 | Muse | sans fusion | `d.rs` | 9 | ok | En cours |\n");
     let l = alerts(vec![card("k", &c)], NONE);

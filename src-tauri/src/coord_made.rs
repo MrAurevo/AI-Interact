@@ -4,14 +4,16 @@
 //! When the user already works with files of their own, those are followed as they are, whatever their names, one by one or a whole
 //! folder at a time: see `own` below and `memcore_core::coord::own`.
 use super::folders::{listing, plain_dir, FileDto, FolderDto, Folders, OwnFiles, Spot, FOLDER};
+use super::next::{shown, Begun};
 use super::*;
+use memcore_core::coord::next::Row;
 use memcore_core::coord::made::{base_of, highest_in, id_for, split_id, Helper, Made, Mate, Store, MAX_AGENTS, MAX_DIRS, MAX_FILES, MAX_MADE};
 use memcore_core::coord::{existing, folder, own};
 use serde::Deserialize;
 use std::collections::VecDeque;
 use std::path::MAIN_SEPARATOR_STR;
 
-const MAX_STORE: u64 = 4 << 20;
+pub(super) const MAX_STORE: u64 = 4 << 20;
 const MAX_DRAFT: usize = 48 << 10;
 const MAX_MEMBERS: usize = 12;
 /// Read in the files of one coordination.
@@ -67,17 +69,20 @@ fn helpers(list: &[Helper]) -> Vec<Helper> {
     list.iter().map(|a| Helper { name: short(&a.name, 60), about: short(&a.about, 160) }).filter(|a| !a.name.is_empty()).take(MAX_AGENTS).collect()
 }
 
+/// When the app starts: a list that cannot be read is started again.
 pub(super) fn load(path: &Path) -> Store {
-    let plain = fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && !is_link(&m) && m.len() <= MAX_STORE);
-    let text = if plain { fs::read_to_string(path).unwrap_or_default() } else { String::new() };
-    let mut s: Store = serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap_or_default();
+    read(path).unwrap_or_default()
+}
+pub(super) fn read(path: &Path) -> Result<Store, ()> {
+    let mut s: Store = read_json(path, MAX_STORE)?.unwrap_or_default();
     s.list.retain(|m| !m.key.is_empty() && is_name(&m.id) && m.files.len() <= MAX_FILES && m.dirs.len() <= MAX_DIRS);
     s.list.truncate(MAX_MADE);
-    s
+    s.follow = s.follow.bounded();
+    Ok(s)
 }
 
 /// An identifier that can be written in a document and read back.
-fn is_name(id: &str) -> bool {
+pub(super) fn is_name(id: &str) -> bool {
     !id.trim().is_empty() && id.trim() == id && id.len() <= 40 && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b' '))
 }
 
@@ -184,6 +189,27 @@ fn texts_of(files: &[PathBuf]) -> Vec<(String, String)> {
     out
 }
 
+/// The texts a tile follows now, by their full paths: what may be read of its files and of its folders.
+pub(super) fn file_texts(m: &Made, denied: &[Vec<String>]) -> Vec<(String, String)> {
+    let files: Vec<PathBuf> = followed(m, denied).into_iter().filter(|f| f.note.is_none() && allowed(&f.path, denied)).map(|f| f.path).collect();
+    texts_of(&files)
+}
+
+/// The disk or the share of this path is there.
+pub(super) fn has_disk(path: &Path) -> bool {
+    path.ancestors().last().is_some_and(|d| fs::metadata(d).is_ok())
+}
+
+/// One of its files is held by another program, or on a disk that is away: what it holds cannot be known now. One that was deleted, with
+/// its folder or not, holds nothing any more.
+pub(super) fn is_held(m: &Made, denied: &[Vec<String>]) -> bool {
+    followed(m, denied).iter().any(|f| match f.note {
+        Some(n) => n == "unreadable" || n == "missing" && !has_disk(&f.path),
+        None if fs::symlink_metadata(&f.path).is_err() => !has_disk(&f.path),
+        None => allowed(&f.path, denied) && matches!(read_limited(&f.path, MAX_DOC), Err(DocErr::Unreadable | DocErr::Waiting)),
+    })
+}
+
 /// The project of a coordination in the settings of now: the one of its folder, written as it is or as it was in the settings. Never
 /// the id alone: a project added later may have the same one.
 pub(super) fn project_for<'a>(m: &Made, projects: &'a [ProjectCfg]) -> Option<&'a ProjectCfg> {
@@ -192,8 +218,40 @@ pub(super) fn project_for<'a>(m: &Made, projects: &'a [ProjectCfg]) -> Option<&'
 }
 
 /// A path, to compare it: Windows makes no difference between `App` and `app`, the other systems do.
-fn place_of(p: &str) -> Vec<String> {
+pub(super) fn place_of(p: &str) -> Vec<String> {
     if cfg!(windows) { components(p) } else { p.split('/').filter(|c| !c.is_empty() && *c != ".").map(String::from).collect() }
+}
+
+/// The folder of the follow-up was given instead of its project: its project is the one above. `root`: the central folder of the
+/// settings, which stands for itself.
+pub(super) fn project_above(given: PathBuf, root: &[String]) -> PathBuf {
+    match given.parent() {
+        Some(up) if comps(&given) != root && up.parent().is_some() && given.file_name().is_some_and(|n| n.eq_ignore_ascii_case(FOLDER)) => up.to_path_buf(),
+        _ => given,
+    }
+}
+
+/// The central folder of the settings, links resolved; nothing when it is not there.
+pub(super) fn root_of(s: &Settings) -> Vec<String> {
+    resolve_dir(&s.root).map(|r| comps(&r)).unwrap_or_default()
+}
+
+/// The title of a tile for the page. Without what was asked, it is the one of the conversation that goes on (`titleOf` in
+/// `ui/coordination/create.js` puts it between quotation marks), and a private project keeps that to itself.
+fn title_of(m: &Made, private: bool) -> &str {
+    let plain = |s: &str| s.replace(['"', '“', '”', '«', '»', '…'], "'").split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let talk = plain(m.draft["talk"]["title"].as_str().unwrap_or(""));
+    let (title, quoted) = (m.title.trim(), m.title.trim().starts_with('“') && m.title.trim().ends_with('”'));
+    if private && (quoted || m.inherited || !talk.is_empty() && plain(title).contains(&talk)) { &m.id } else { &m.title }
+}
+
+/// The form of a tile for the page: the title of its conversation is cleaned again, and left out for a private project.
+fn draft_of(m: &Made, private: bool, pr: &Privacy) -> Value {
+    let mut d = m.draft.clone();
+    if let Some(t) = d.get_mut("talk").and_then(|t| t.get_mut("title")) {
+        *t = t.as_str().filter(|_| !private).map(|s| pr.clean(s)).map_or(Value::Null, Value::String);
+    }
+    d
 }
 
 /// The same label for two projects would mix them up: the second one says so.
@@ -213,36 +271,57 @@ impl Shared {
     /// For the page: each with the project it belongs to now.
     pub(super) fn made_list(&self, s: &Settings) -> Vec<Made> {
         let pr = self.privacy(s);
-        let shown = |m: &Mate| Mate { agents: m.agents.iter().map(|a| Helper { name: pr.clean(&a.name), about: pr.clean(&a.about) }).collect(), ..m.clone() };
+        let store = self.made();
+        let after: HashMap<String, String> = store.follow.links.iter().filter_map(|l| Some((l.key.get(2..)?.to_string(), l.after.clone()))).collect();
         let show = |m: &Made| {
             let p = project_for(m, &s.projects);
-            Made { project: p.map(|p| p.id.clone()), private: p.map_or(m.private, |p| p.private), title: pr.clean(&m.title), members: m.members.iter().map(shown).collect(), ..m.clone() }
+            let private = p.map_or(m.private, |p| p.private);
+            Made { project: p.map(|p| p.id.clone()), private, title: pr.clean(title_of(m, private)), draft: draft_of(m, private, &pr), members: m.members.iter().map(|x| shown(x, &pr)).collect(), after: after.get(&m.key).cloned(), ..m.clone() }
         };
-        self.made().list.iter().map(show).collect()
+        store.list.iter().map(show).collect()
     }
     /// What is never shown: the private names of the settings, and those of the tiles whose private project is no longer there.
     pub(super) fn privacy(&self, s: &Settings) -> Privacy {
+        Privacy::new(&self.private_names(s))
+    }
+    pub(super) fn private_names(&self, s: &Settings) -> Vec<String> {
         let mut words = private_words(s);
-        for m in self.made().list.iter().filter(|m| m.private && project_for(m, &s.projects).is_none()) {
+        let store = self.made();
+        let last = |p: &str| p.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or("").to_string();
+        let gone = |r: &Row| r.private && !s.projects.iter().any(|p| place_of(&p.path) == place_of(&r.project_path));
+        words.extend(store.follow.rows.iter().filter(|r| gone(r)).map(|r| last(&r.project_path)).filter(|w| w.chars().count() >= 3));
+        for m in store.list.iter().filter(|m| m.private && project_for(m, &s.projects).is_none()) {
             let folder = m.folder.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or("");
             words.extend([folder, m.draft["name"].as_str().unwrap_or("").trim()].into_iter().filter(|w| w.chars().count() >= 3).map(String::from));
         }
-        Privacy::new(&words)
+        words
     }
     /// A project made private, or public again, before it leaves the settings: its tiles remember it.
     pub(super) fn note_private(&self, s: &Settings) {
-        let mut store = self.made();
-        let mut moved = false;
-        for m in store.list.iter_mut() {
-            if let Some(p) = project_for(m, &s.projects).filter(|p| p.private != m.private) {
-                (m.private, moved) = (p.private, true);
-            }
-        }
-        if moved {
-            if let Err(e) = save_json(&self.made_file(), &*store) {
+        if self.mark_private(s) {
+            if let Err(e) = save_json(&self.made_file(), &*self.made()) {
                 log(&format!("coordination: list not saved: {e}"));
             }
         }
+    }
+    pub(super) fn mark_private(&self, s: &Settings) -> bool {
+        let mut moved = false;
+        let mut store = self.made();
+        for m in store.list.iter_mut() {
+            if let Some(p) = project_for(m, &s.projects).filter(|p| p.private != m.private) {
+                (m.private, moved) = (p.private, true);
+                if m.inherited {
+                    m.title.clear(); // read in the documents, not in a form: never kept for a private project
+                }
+            }
+        }
+        for r in store.follow.rows.iter_mut() {
+            if let Some(p) = s.projects.iter().find(|p| !r.project_path.is_empty() && place_of(&p.path) == place_of(&r.project_path)).filter(|p| p.private != r.private) {
+                (r.private, moved) = (p.private, true);
+                r.title.clear(); // never kept for a private project; read again in its documents for another one
+            }
+        }
+        moved
     }
 }
 
@@ -299,12 +378,9 @@ impl Coord {
         let cur = self.settings_now()?;
         let denied = denied_comps(&cur.denied);
         let given = resolve_dir(&ask.path).map_err(|e| if e == DirErr::Missing { "missing" } else { "refused" })?;
-        let is_root = resolve_dir(&cur.root).is_ok_and(|r| comps(&r) == comps(&given));
-        // The folder of the follow-up was given instead of its project: its project is the one above.
-        let at = match given.parent() {
-            Some(up) if !is_root && up.parent().is_some() && given.file_name().is_some_and(|n| n.eq_ignore_ascii_case(FOLDER)) => up.to_path_buf(),
-            _ => given,
-        };
+        let root = root_of(&cur);
+        let is_root = comps(&given) == root;
+        let at = project_above(given, &root);
         if in_denied(&comps(&at), &denied) {
             return Err("refused".into());
         }
@@ -377,18 +453,18 @@ impl Coord {
         let folder = at.to_string_lossy().into_owned();
         let plain = |v: &[PathBuf]| -> Vec<String> { v.iter().map(|f| f.to_string_lossy().into_owned()).collect() };
         let (files, dirs, docs) = (plain(&files), plain(&dirs), texts_of(&texts));
-        let old = own::finished(&docs, &own::Own { id: &id, title: "", level: None, members: &members, since: now, files_ms: None, old: &[] });
+        let old = own::finished(&docs, &own::Own { id: &id, title: "", level: None, members: &members, since: now, ..own::Own::default() });
         // Asked twice for the same mission, or its form was changed: one tile, with the latest prompt.
         store.list.retain(|m| (ask.replaces.is_empty() || m.key != ask.replaces) && !(m.id.eq_ignore_ascii_case(&id) && components(&m.folder) == comps(&at)));
         while store.list.len() >= MAX_MADE {
             // The oldest one that has documents of its own by now: they are its tile. One that was never started is not dropped in silence.
-            let Some(i) = store.list.iter().position(|m| m.found) else { return Err("too_many".into()) };
+            let Some(i) = store.list.iter().position(|m| m.found || m.over.is_some()) else { return Err("too_many".into()) };
             store.list.remove(i);
         }
         let key = format!("{:016x}", hash_of(now as u64, format!("made\0{}\0{id}", folder.to_lowercase()).as_bytes()));
         store.list.push(Made {
             key: key.clone(), id: id.clone(), project: project.as_ref().map(|p| p.id.clone()), project_path: project.as_ref().map(|p| p.path.clone()).unwrap_or_default(),
-            private: project.as_ref().map_or(ask.private, |p| p.private), folder, title, level: ask.level.chars().take(20).collect(), members, files, dirs, old, draft: ask.draft, created_ms: now, found: false,
+            private: project.as_ref().map_or(ask.private, |p| p.private), folder, title, level: ask.level.chars().take(20).collect(), members, files, dirs, old, draft: ask.draft, created_ms: now, ..Made::default()
         });
         self.keep(&store)?;
         *sh.made() = store;
@@ -421,6 +497,10 @@ impl Coord {
         if store.list.len() == n {
             return Err("gone".into());
         }
+        let here = |k: &str| k.get(2..) == Some(key);
+        store.follow.rows.retain(|r| !here(&r.key));
+        store.follow.links.retain(|l| !here(&l.key));
+        store.follow.open.retain(|k, _| !here(k));
         self.keep(&store)?;
         *sh.made() = store;
         let mut st = sh.st();
@@ -453,6 +533,8 @@ impl Coord {
 pub(super) struct OwnKnown {
     /// Each file with its size and its date; `None`: one was being written, look again.
     sig: Option<Vec<(PathBuf, u64, i64)>>,
+    /// Whether it was over, and since when it waits for the next mission: read again when that changes.
+    stand: (bool, Option<i64>),
     info: Coordination,
     files: Vec<FileDto>,
 }
@@ -506,11 +588,20 @@ fn names_of(m: &Made, all: &[Followed], pr: &Privacy) -> Vec<String> {
 }
 
 impl Folders {
+    /// The next look reads every document again; until then, what was understood of them stays.
+    pub fn look_again(&mut self) {
+        self.forget_dates();
+        self.own.values_mut().for_each(|k| k.sig = None);
+    }
     /// The coordinations that live in the user's own files: read after the folders, because they win over a folder card that
     /// would show the same documents a second time.
-    pub fn own(&mut self, now: i64, s: &Settings, c: &Checked, pr: &Privacy, made: &[Made], beat: &dyn Fn()) {
+    pub fn own(&mut self, now: i64, s: &Settings, c: &Checked, pr: &Privacy, made: &[Made], rows: &[Row], beat: &dyn Fn()) {
         let before = std::mem::take(&mut self.own);
+        // Looked at twice in a round when a mission was found in them (`begun`).
+        self.list.retain(|f| f.base != "files");
         for m in made.iter().filter(|m| m.is_own()) {
+            let wait = rows.iter().find(|r| r.choice == "wait" && r.key.strip_prefix("f:") == Some(m.key.as_str()));
+            let stand = (m.over.is_some(), wait.filter(|r| !r.unread).map(|r| r.since_ms));
             let all = followed(m, &c.denied);
             let (mut sig, mut files, mut docs, mut left, mut again) = (Vec::new(), Vec::new(), Vec::new(), MAX_OWN_READ, false);
             let old = before.get(&m.key);
@@ -521,8 +612,8 @@ impl Folders {
                 sig.push((x.path.clone(), size, ms));
                 files.push(FileDto { name, state, size, ms, path: Some(x.path.to_string_lossy().into_owned()), about: x.dir.as_ref().map(|_| false) });
             }
-            if let Some(o) = old.filter(|o| o.sig.as_ref() == Some(&sig)) {
-                self.add_own(m, s, OwnKnown { sig: Some(sig), info: o.info.clone(), files: o.files.clone() });
+            if let Some(o) = old.filter(|o| o.sig.as_ref() == Some(&sig) && o.stand == stand) {
+                self.add_own(m, s, OwnKnown { sig: Some(sig), stand, info: o.info.clone(), files: o.files.clone() });
                 continue;
             }
             for (f, x) in files.iter_mut().zip(&all).filter(|(f, _)| f.state == "ok") {
@@ -547,15 +638,25 @@ impl Folders {
             }
             let level = ["simple", "standard", "advanced"].into_iter().find(|l| *l == m.level);
             // In a folder followed whole, another file that changes does not tell that this work began.
-            let files_ms = files.iter().filter(|f| f.about != Some(false)).map(|f| f.ms).filter(|t| *t > 0 && *t <= now).max();
-            let what = own::Own { id: &m.id, title: &m.title, level, members: &m.members, since: m.created_ms, files_ms, old: &m.old };
+            let files_ms = files.iter().filter(|f| f.about != Some(false) || m.inherited).map(|f| f.ms).filter(|t| *t > 0 && *t <= now).max();
+            let private = project_for(m, &s.projects).map_or(m.private, |p| p.private);
+            let what = own::Own { id: &m.id, title: title_of(m, private), level, members: &m.members, since: m.created_ms, files_ms, old: &m.old, inherited: m.inherited, past: &m.past, over: m.over.as_ref() };
+            if let Some(r) = wait.filter(|r| !r.unread && !again && !docs.is_empty()) {
+                // The mission that went on in these files has its tile no more: new tasks are for the next one again.
+                let what = own::Own { over: what.over.filter(|_| made.iter().any(|x| x.key != m.key && super::next::share_files(x, m))), ..what };
+                let was = own::Before { old: r.old.clone(), left: r.left.clone(), ids: Vec::new() };
+                if let Some((id, title)) = own::next_in(&docs, &what, &was, &r.known) {
+                    let at_ms = files.iter().map(|f| f.ms).filter(|t| *t > 0 && *t <= now).max().unwrap_or(now);
+                    self.begun.push(Begun { key: m.key.clone(), id, title, at_ms });
+                }
+            }
             let info = own::parse(&docs, &what, &s.owner_name, pr, now);
             // Being written right now: the last good reading stays, and the next round looks again.
             let (sig, info) = match old {
                 Some(o) if again => (None, o.info.clone()),
                 _ => (Some(sig).filter(|_| !again), info),
             };
-            self.add_own(m, s, OwnKnown { sig, info, files });
+            self.add_own(m, s, OwnKnown { sig, stand, info, files });
             beat();
         }
     }
@@ -575,7 +676,7 @@ impl Folders {
         let project = project_for(m, &s.projects).map(|p| p.id.clone());
         let own = Some(OwnFiles { files, dirs: m.dirs.iter().map(PathBuf::from).collect() });
         self.spots.insert(m.key.clone(), Spot { base: dir.clone(), dir, id: m.id.clone(), project: project.is_some(), own });
-        self.list.push(FolderDto { key: m.key.clone(), project, base: "files", sub: String::new(), files: k.files.clone(), info: k.info.clone() });
+        self.list.push(FolderDto { key: m.key.clone(), project, base: "files", sub: String::new(), files: k.files.clone(), after: None, info: k.info.clone() });
         self.own.insert(m.key.clone(), k);
     }
 }

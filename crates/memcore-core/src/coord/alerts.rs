@@ -5,6 +5,7 @@ use super::changes::Change;
 use super::components;
 use super::docs::parse_instant;
 use super::folder::{is_expected, key_of, may_be_same, Coordination, Lot, Member};
+use super::folder_words::name_role;
 use super::locks::Reservation;
 use super::privacy::Privacy;
 use serde::Serialize;
@@ -403,7 +404,7 @@ fn holds<'a>(x: &'a Input<'a>) -> Vec<Hold<'a>> {
     for c in x.cards.iter().filter(|c| is_open(c.info.state)) {
         let name = |k: &str| c.info.members.iter().find(|m| m.key == k).map_or(k.to_string(), |m| m.name.clone());
         for e in c.info.locks.iter().filter(|e| e.bad.is_none()) {
-            let who = key_of(&e.owner);
+            let who = holder(c.info, &e.owner);
             for p in &e.include {
                 if let Some((project, path)) = at(Some(c), p) {
                     out.push(Hold { name: name(&who), who: who.clone(), mission: c.info.id.clone(), card: Some(c), project, path, shown: p.clone(), except: e.exclude.iter().filter_map(|p| at(Some(c), p)).map(|(_, p)| p).collect(), firm: true, lot: None });
@@ -421,6 +422,18 @@ fn holds<'a>(x: &'a Input<'a>) -> Vec<Hold<'a>> {
     out.retain(|h| h.path.len() > 1);
     out.truncate(MAX_HOLDS);
     out
+}
+
+/// The AI a reservation is for: one of its agents holds the file for it, "Claude (Engine)" or "Engine" alone, as in the tasks.
+fn holder(i: &Coordination, owner: &str) -> String {
+    let (ai, more) = name_role(owner);
+    let (k, a) = (key_of(owner), super::agents::key(owner));
+    let is = |k: &str| i.members.iter().any(|m| m.key == k);
+    if is(&k) {
+        return k;
+    }
+    let of = more.map(|_| key_of(&ai)).filter(|k| is(k));
+    of.or_else(|| i.members.iter().find(|m| m.agents.iter().any(|h| h.key == a)).map(|m| m.key.clone())).unwrap_or(k)
 }
 
 /// Reservations of two AIs that are about the same file, or one inside the folder of the other.

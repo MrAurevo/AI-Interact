@@ -55,6 +55,8 @@ const RECAP_MS = 15000;
 const HINT_KEY = 'aiinteract.hint.v1';     // 'seen' once the anatomy hint was shown
 const HINT_MS = 14000;
 const STAGE_KEY = 'aiinteract.stage.v1';   // 'brain' (default) or 'flat': the view of the memories at start
+const PLACE_KEY = 'aiinteract.reload.v1';  // sessionStorage: where the window was, for the page that comes right after "Reload" only
+const RELOAD_MAX_MS = 20000;               // the program reads on by itself after that: what it finds comes with its events
 const TYPES = ['project', 'feedback', 'user', 'reference', 'unknown'];
 const typeLabel = (type) => (TYPES.includes(type) ? t(`type.${type}`) : type);
 const agentsSeen = createAgentsSeen(localStorage);   // the AIs connected to the app
@@ -167,7 +169,18 @@ function toast(text, isError = false) {
   toastTimer = setTimeout(() => { t.hidden = true; }, TOAST_MS);
 }
 
-function confirmDialog(title, lines, okText) {
+let onScreen = null;      // the question being asked: a promise of its answer
+/** One question at a time: another one waits for the answer to the first, so that a yes never answers both. */
+async function confirmDialog(title, lines, okText) {
+  while (onScreen) {
+    await onScreen;
+    await new Promise((r) => { setTimeout(r, 0); });      // what the answer starts goes first
+    if (reloading) return new Promise(() => {});          // the page is about to go
+  }
+  onScreen = ask(title, lines, okText);
+  return onScreen;
+}
+function ask(title, lines, okText) {
   return new Promise((resolve) => {
     const modal = $('modal');
     $('modalTitle').textContent = title;
@@ -175,21 +188,66 @@ function confirmDialog(title, lines, okText) {
       el('p', {}, el('span', { cls: 'mc-muted', text: label }), value != null ? el('code', { text: value }) : null)));
     $('modalOk').textContent = okText;
     modal.hidden = false;
+    modal.showModal();          // above the other windows of the page, which are modal too
     $('modalCancel').focus();   // default: change nothing
     const done = (ok) => {
+      modal.close();
       modal.hidden = true;
       $('modalOk').removeEventListener('click', onOk);
       $('modalCancel').removeEventListener('click', onCancel);
       document.removeEventListener('keydown', onKey);
+      onScreen = null;
       resolve(ok);
     };
-    const onOk = () => done(true);
-    const onCancel = () => done(false);
-    const onKey = (e) => { if (e.key === 'Escape') done(false); };
+    // The second click of a double click was for the question before.
+    const onOk = (e) => { if (e.detail < 2) done(true); };
+    const onCancel = (e) => { if (e.detail < 2) done(false); };
+    const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); done(false); } };   // this Esc does not close the window behind
     $('modalOk').addEventListener('click', onOk);
     $('modalCancel').addEventListener('click', onCancel);
     document.addEventListener('keydown', onKey);
   });
+}
+
+// ------------------------------------------------------------------ reload: everything read again, and back to the same place
+/** Read once: an ordinary start finds nothing and begins as usual. */
+function takePlace() {
+  try {
+    const kept = sessionStorage.getItem(PLACE_KEY);
+    sessionStorage.removeItem(PLACE_KEY);
+    const p = JSON.parse(kept);
+    return p && typeof p === 'object' ? p : null;
+  } catch (_) { return null; }
+}
+const back = takePlace();
+let placed = false;       // the start is over: what is on screen is the place to keep
+const placeNow = () => (placed ? {
+  stage: flatForNow ? 'brain' : stage, tab: currentTab, page: currentPage, side: sideOpen(), zen, node: state.selected, coord: coordView?.place(), hooks: hooksAsked,
+} : back);
+
+let reloading = false;
+/** The "Reload" button, F5 and Ctrl+R. A browser has its own. */
+async function reloadAll() {
+  if (window.__AI_BROWSER__ || reloading || !$('modal').hidden) return;
+  if (coordView?.unsaved() && !(await confirmDialog(t('btn.reload'), [[t('ask.reload')]], t('btn.reload')))) return;
+  reloading = true;
+  $('btnReload').disabled = true;
+  $('btnReload').setAttribute('aria-busy', 'true');
+  $('reloadText').textContent = t('btn.reloading');
+  let failed = null;
+  try { await Promise.race([invoke('reload_app'), new Promise((r) => { setTimeout(r, RELOAD_MAX_MS); })]); } catch (e) { failed = why(e); }
+  try { sessionStorage.setItem(PLACE_KEY, JSON.stringify({ ...placeNow(), failed })); } catch (_) { /* back to the usual start */ }
+  location.reload();
+}
+/** The panel, the memory and Zen, as they were. The view itself is chosen before (start). */
+function backToPlace() {
+  if (!back) return;
+  showTab(back.tab);
+  if (back.page !== back.tab) showTab(back.page, false);
+  if (back.node && state.byId?.has(back.node)) select(back.node);
+  if (typeof back.side === 'boolean') setSide(back.side, false);
+  if (back.zen) setZen(true);
+  if (back.hooks === true) onAskHooks();      // asked from the taskbar, and not answered yet
 }
 
 // ------------------------------------------------------------------ top bar
@@ -231,7 +289,7 @@ async function refreshHooks() {
   }
 }
 
-let hooksBusy = false;
+let hooksBusy = false, hooksAsked = false;      // asked: the question waits for its answer
 let hooksChecked = false;   // refreshHooks answered once: the menu item shows its real action
 async function onHooks() {
   const info = state.hooks;
@@ -251,6 +309,7 @@ async function onAskHooks() {
 async function hooksFlow(info) {
   // absent -> install; stale -> repair (same command: rewrites the path); installed -> remove
   const action = info.state === 'installed' ? 'remove' : info.state === 'stale' ? 'repair' : 'install';
+  hooksAsked = true;
   const ok = await confirmDialog(
     t(`ask.${action}`),
     [
@@ -260,6 +319,7 @@ async function hooksFlow(info) {
     ],
     t(`ask.${action}Ok`),
   );
+  hooksAsked = false;
   if (!ok) return;
   $('btnHooks').disabled = true;
   try {
@@ -980,7 +1040,7 @@ function selectAndFly(id) {
 const TABS = { activity: 'paneActivity', memory: 'paneMemory', code: 'paneCode' };
 const SUBPAGES = { card: ['paneCard', 'pane.card'], health: ['paneHealth', 'pane.health'], tools: ['paneTools', 'pane.tools'], projects: ['paneProjects', 'pane.projects'], myrules: ['paneMyRules', 'pane.myrules'], undo: ['paneUndo', 'pane.undo'], resume: ['paneResume', 'pane.resume'], faces: ['paneFaces', 'pane.faces'], settings: ['paneSettings', 'pane.settings'] };
 let currentTab = 'activity', currentPage = 'activity';
-function showTab(name) {
+function showTab(name, unfold = true) {
   const sub = Object.hasOwn(SUBPAGES, name);
   if (!sub && !Object.hasOwn(TABS, name)) return;
   if (!sub) currentTab = name;
@@ -994,7 +1054,7 @@ function showTab(name) {
   }
   $('subHead').hidden = !sub;
   if (sub) { $('subTitle').dataset.i18n = SUBPAGES[name][1]; $('subTitle').textContent = t(SUBPAGES[name][1]); }
-  if (sub && !zen && !sideOpen()) setSide(true);
+  if (sub && unfold && !zen && !sideOpen()) setSide(true);
   facesView?.show(name === 'faces');
   projectsPanel?.show(name === 'projects');
   undoPanel?.show(name === 'undo');
@@ -1489,6 +1549,13 @@ async function start() {
   $('btnMenu').addEventListener('click', (e) => { e.stopPropagation(); if ($('mainMenu').hidden) openMenu(); else closeMenu(); });
   $('mainMenu').addEventListener('click', (e) => { if (e.target.closest('button')) setTimeout(closeMenu, 0); });
   document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.mc-menuwrap')) closeMenu(); });
+  $('btnReload').hidden = !!window.__AI_BROWSER__;
+  $('btnReload').addEventListener('click', reloadAll);
+  document.addEventListener('keydown', (e) => {
+    if (window.__AI_BROWSER__ || e.altKey || e.metaKey || !(e.key === 'F5' || (e.ctrlKey && e.key.toLowerCase() === 'r'))) return;
+    e.preventDefault();
+    if (!e.repeat) reloadAll();
+  }, true);
   $('menuSettings').addEventListener('click', () => showTab('settings'));
   $('menuFaces').addEventListener('click', () => showTab('faces'));
   $('menuTools').addEventListener('click', () => showTab('tools'));
@@ -1654,8 +1721,12 @@ async function start() {
   await loadAppSettings();
   onFaces(faces0);
   mascot = await invoke('get_mascot').catch(() => null);   // an unreadable mascot: nothing drawn
-  if (store.get(STAGE_KEY) === 'flat') setStage('flat');
+  const first = validStage(back?.stage ?? store.get(STAGE_KEY), { browser: !!window.__AI_BROWSER__ });
+  if (back?.coord) coordView.goBack(back.coord);
+  if (first !== 'brain') setStage(first, false);
   else try { mountOverview(); } catch (e) { noGraphics(e); }
+  backToPlace();
+  placed = true;
   queue.release(playItem);
   if (window.mockTauri) window.mockTauri.app = { state, get ov() { return ov; }, get engine() { return engine; }, openProject, selectAndFly, showTab };   // dev pages only
   invoke('get_health').then(onHealth).catch((e) => toast(t('msg.health', { x: why(e) }), true));
@@ -1663,6 +1734,7 @@ async function start() {
   setBrain(await invoke('brain_online'));   // mem://brain is only emitted on change
   invoke('app_version').then((v) => { $('appVersion').textContent = v; $('appVersion').hidden = !v; }).catch(() => {});   // no version: nothing shown
   await refreshHooks();
+  if (back?.failed) toast(t('msg.reload', { x: back.failed }), true);
 }
 
 start().catch((e) => toast(t('msg.startup', { x: why(e) }), true));

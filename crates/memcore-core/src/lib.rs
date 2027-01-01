@@ -28,4 +28,5 @@ pub mod weight;
 pub mod tools;
 pub mod toolrun;
 pub mod coord;
+pub mod talks;
 pub mod doctor;

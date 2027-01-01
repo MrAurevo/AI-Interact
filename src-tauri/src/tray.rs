@@ -3,7 +3,7 @@
 //! memory of the compact mode position/size and a visibility signal for low resource use.
 
 use crate::cli::Launch;
-use crate::commands::{update_settings, Bounds};
+use crate::commands::{update_settings, Bounds, SettingsDto};
 use crate::live::{log, Live};
 use serde::{Deserialize, Serialize};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Listener, Manager, PhysicalPosition, PhysicalSize, WebviewWindow, Window, WindowEvent};
+use tauri::{AppHandle, Emitter, Listener, Manager, PhysicalPosition, PhysicalSize, WebviewWindow, WebviewWindowBuilder, Window, WindowEvent};
 use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 
@@ -106,6 +106,7 @@ impl TrayLabels {
     }
 }
 
+#[derive(Clone)]
 struct TrayItems {
     show: MenuItem<tauri::Wry>,
     browser: MenuItem<tauri::Wry>,
@@ -123,6 +124,17 @@ pub struct Ui {
     items: Mutex<Option<TrayItems>>,
     labels: Mutex<TrayLabels>,
     bounds_tx: Mutex<Sender<Bounds>>,
+}
+
+impl Ui {
+    pub fn new(live: &Live) -> Ui {
+        Ui {
+            mode: Mutex::new(Mode::Full),
+            items: Mutex::new(None),
+            labels: Mutex::new(TrayLabels::default()),
+            bounds_tx: Mutex::new(start_bounds_saver(live.clone())),
+        }
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -253,9 +265,14 @@ pub fn show_mode(app: &AppHandle, mode: Mode) {
     emit_visibility(app, mode.label(), true);
     emit_visibility(app, mode.other().label(), false);
     *ui(app).mode.lock().unwrap_or_else(|p| p.into_inner()) = mode;
-    if let Some(items) = ui(app).items.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
+    if let Some(items) = menu_items(app) {
         let _ = items.mode.set_text(labels(app).mode(mode));
     }
+}
+
+/// The items of the menu, with the lock given back: changing one waits for the main thread, which may be waiting for this same lock.
+fn menu_items(app: &AppHandle) -> Option<TrayItems> {
+    ui(app).items.lock().unwrap_or_else(|p| p.into_inner()).clone()
 }
 
 fn labels(app: &AppHandle) -> TrayLabels {
@@ -265,7 +282,7 @@ fn labels(app: &AppHandle) -> TrayLabels {
 /// The full window sent the menu texts in its language.
 fn set_labels(app: &AppHandle, l: TrayLabels) {
     let corner = live(app).lock().settings.corner_mode.clone();
-    if let Some(i) = ui(app).items.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
+    if let Some(i) = menu_items(app) {
         let _ = i.show.set_text(&l.show);
         let _ = i.mode.set_text(l.mode(current_mode(app)));
         let _ = i.corner_mode.set_text(l.corner(&corner));
@@ -291,7 +308,7 @@ pub fn other_corner_mode(mode: &str) -> &'static str {
 }
 
 fn set_corner_item_text(app: &AppHandle, mode: &str) {
-    if let Some(items) = ui(app).items.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
+    if let Some(items) = menu_items(app) {
         let _ = items.corner_mode.set_text(labels(app).corner(mode));
     }
 }
@@ -325,15 +342,19 @@ pub fn toggle_visibility(app: &AppHandle) {
 }
 
 pub fn set_click_through(app: &AppHandle, on: bool) {
+    if let Err(e) = update_settings(&live(app), |s| s.click_through = on) {
+        log(&e);
+    }
+    apply_click_through(app, on);
+}
+
+fn apply_click_through(app: &AppHandle, on: bool) {
     if let Some(w) = window(app, Mode::Compact) {
         if let Err(e) = w.set_ignore_cursor_events(on) {
             log(&format!("click-through not applied: {e}"));
         }
     }
-    if let Err(e) = update_settings(&live(app), |s| s.click_through = on) {
-        log(&e);
-    }
-    if let Some(items) = ui(app).items.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
+    if let Some(items) = menu_items(app) {
         let _ = items.click_through.set_checked(on);
     }
 }
@@ -348,7 +369,7 @@ pub fn set_autostart(app: &AppHandle, on: bool) {
     if let Err(e) = update_settings(&live(app), |s| s.autostart = actual) {
         log(&e);
     }
-    if let Some(items) = ui(app).items.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
+    if let Some(items) = menu_items(app) {
         let _ = items.autostart.set_checked(actual);
     }
 }
@@ -390,6 +411,32 @@ fn faces_needs_registration(compact_full: &str, faces: &str) -> bool {
         (Ok(a), Ok(b)) => a != b,
         _ => compact_full != faces,
     }
+}
+
+/// The settings file was read again: what it says of the shortcuts and of the click-through is put to work, when it changed. Nothing is
+/// saved.
+pub fn follow_settings(app: &AppHandle, before: &SettingsDto) {
+    let now = live(app).lock().settings.clone();
+    if (&now.shortcut, &now.faces_shortcut) != (&before.shortcut, &before.faces_shortcut) {
+        if let Err(e) = app.global_shortcut().unregister_all() {
+            log(&format!("global shortcuts not released: {e}"));
+        }
+        register_shortcuts(app, &now);
+    }
+    if now.click_through != before.click_through {
+        apply_click_through(app, now.click_through);
+    }
+}
+
+/// True when the compact/full one is registered: a way out of the click-through.
+fn register_shortcuts(app: &AppHandle, s: &SettingsDto) -> bool {
+    let ok = register_shortcut(app, &s.shortcut);
+    if faces_needs_registration(&s.shortcut, &s.faces_shortcut) {
+        register_shortcut(app, &s.faces_shortcut); // a failure only costs the corner-mode shortcut
+    } else {
+        log(&format!("faces shortcut {} is the compact/full shortcut: compact/full wins", s.faces_shortcut));
+    }
+    ok
 }
 
 /// Global shortcut: the faces shortcut switches the corner window mode; any other one first
@@ -551,35 +598,30 @@ fn build_tray(app: &AppHandle, click_through: bool, autostart: bool, corner_mode
     Ok(TrayItems { show, browser, hooks, quit, mode, corner_mode: corner, click_through: click, autostart: auto })
 }
 
-/// Called from `setup`: state, tray, shortcut, launch at startup, initial window (none in browser mode).
+/// The windows of `tauri.conf.json`, hidden. They say `create: false` there: Tauri would otherwise create them before `setup`, and the
+/// page of the first one calls commands while the second is being created, when no state is managed yet.
+fn create_windows(app: &AppHandle) -> tauri::Result<()> {
+    for w in &app.config().app.windows {
+        WebviewWindowBuilder::from_config(app, w)?.build()?;
+    }
+    Ok(())
+}
+
+/// Called from `setup`, once every state is managed: tray, shortcut, launch at startup, the windows, then the initial one shown (none in
+/// browser mode).
 pub fn setup(app: &AppHandle, launch: &Launch) -> tauri::Result<()> {
     let live = live(app);
-    app.manage(Ui {
-        mode: Mutex::new(Mode::Full),
-        items: Mutex::new(None),
-        labels: Mutex::new(TrayLabels::default()),
-        bounds_tx: Mutex::new(start_bounds_saver(live.clone())),
-    });
-
     // The real launch-at-startup state (registry) is authoritative; never enabled by default.
     let autostart = app.autolaunch().is_enabled().unwrap_or(false);
-    let (click_through, shortcut, faces_shortcut, corner_mode, stored_autostart) = {
-        let core = live.lock();
-        (
-            core.settings.click_through,
-            core.settings.shortcut.clone(),
-            core.settings.faces_shortcut.clone(),
-            core.settings.corner_mode.clone(),
-            core.settings.autostart,
-        )
-    };
-    if stored_autostart != autostart {
+    let stored = live.lock().settings.clone();
+    let click_through = stored.click_through;
+    if stored.autostart != autostart {
         if let Err(e) = update_settings(&live, |s| s.autostart = autostart) {
             log(&e);
         }
     }
 
-    let tray_ok = match build_tray(app, click_through, autostart, &corner_mode) {
+    let tray_ok = match build_tray(app, click_through, autostart, &stored.corner_mode) {
         Ok(items) => {
             *ui(app).items.lock().unwrap_or_else(|p| p.into_inner()) = Some(items);
             true
@@ -590,12 +632,7 @@ pub fn setup(app: &AppHandle, launch: &Launch) -> tauri::Result<()> {
         }
     };
 
-    let compact_full_ok = register_shortcut(app, &shortcut);
-    if faces_needs_registration(&shortcut, &faces_shortcut) {
-        register_shortcut(app, &faces_shortcut); // a failure only costs the corner-mode shortcut
-    } else {
-        log(&format!("faces shortcut {faces_shortcut} is the compact/full shortcut: compact/full wins"));
-    }
+    let compact_full_ok = register_shortcuts(app, &stored);
 
     // Keep the tray item in step when the corner mode changes elsewhere (corner window button).
     let handle = app.clone();
@@ -620,6 +657,7 @@ pub fn setup(app: &AppHandle, launch: &Launch) -> tauri::Result<()> {
         set_click_through(app, false); // saved in the settings
     }
 
+    create_windows(app)?; // after the listeners above: the page sends the texts of the menu when it opens
     if launch.browser {
         return Ok(()); // windows stay hidden; the tray or a plain second launch shows them
     }
@@ -630,6 +668,48 @@ pub fn setup(app: &AppHandle, launch: &Launch) -> tauri::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a source file holds before its tests.
+    fn code(path: &std::path::Path) -> String {
+        let text = std::fs::read_to_string(path).unwrap().replace("\r\n", "\n");
+        text.split("\n#[cfg(test)]\nmod tests {").next().unwrap().to_string()
+    }
+
+    /// A page calls commands as soon as its window exists: Tauri creates none by itself, and every state a command takes is there before.
+    #[test]
+    fn every_state_is_managed_before_a_window_exists() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let windows = conf["app"]["windows"].as_array().unwrap();
+        assert_eq!(windows.iter().map(|w| w["label"].as_str().unwrap()).collect::<Vec<_>>(), [FULL, COMPACT]);
+        assert!(windows.iter().all(|w| w["create"] == false), "Tauri would create it before `setup`");
+        let linux: serde_json::Value = serde_json::from_str(include_str!("../tauri.linux.conf.json")).unwrap();
+        assert!(linux.get("app").is_none(), "the list of Linux would replace this one");
+
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let main = code(&src.join("main.rs"));
+        let (before, _) = main.split_once("tray::setup(").unwrap();
+        let managed: Vec<String> = before.lines().filter_map(|l| l.trim().strip_prefix("app.manage(")).map(str::to_lowercase).collect();
+        let mut taken = std::collections::BTreeSet::new();
+        for file in std::fs::read_dir(&src).unwrap().map(|f| f.unwrap().path()) {
+            let name = file.file_name().unwrap().to_string_lossy().into_owned();
+            if !name.ends_with(".rs") || name.ends_with("_tests.rs") {
+                continue;
+            }
+            let text = code(&file);
+            assert_eq!(text.matches(".manage(").count(), if name == "main.rs" { managed.len() } else { 0 }, "{name}: managed too late");
+            assert!(name == "tray.rs" || !text.contains("WebviewWindowBuilder"), "{name}: a window of its own");
+            for start in ["State<'_, ", "state::<"] {
+                for rest in text.split(start).skip(1) {
+                    let path = rest.split('>').next().unwrap();
+                    taken.insert(path.rsplit("::").next().unwrap().to_lowercase());
+                }
+            }
+        }
+        assert!(["live", "coord", "projects", "webstate", "ui"].iter().all(|s| taken.contains(*s)), "{taken:?}");
+        for state in &taken {
+            assert!(managed.iter().any(|m| m.contains(state.as_str())), "`{state}` is not managed before the windows: {managed:?}");
+        }
+    }
 
     const MAIN: Rect = Rect { x: 0, y: 0, width: 1920, height: 1040 };
     const LEFT: Rect = Rect { x: -1280, y: 0, width: 1280, height: 984 };

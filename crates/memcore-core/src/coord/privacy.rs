@@ -42,7 +42,7 @@ fn fixed() -> &'static Fixed {
 }
 
 /// Characters that hide or reorder text: controls, format (Cf), private use, variation selectors, tags.
-fn hidden(c: char) -> bool {
+pub fn is_hidden(c: char) -> bool {
     let u = c as u32;
     c.is_control()
         || matches!(u, 0xAD | 0x61C | 0x180E | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x206F | 0xFEFF | 0xFFF9..=0xFFFB)
@@ -75,7 +75,7 @@ impl Privacy {
 
     /// A file or folder path to show: like `clean`, but a long or hexadecimal file name stays a name.
     pub fn clean_path(&self, s: &str) -> String {
-        let head: String = s.chars().filter(|c| !hidden(*c)).take(MAX_READ).collect();
+        let head: String = s.chars().filter(|c| !is_hidden(*c)).take(MAX_READ).collect();
         let f = fixed();
         let mut t = f.profile.replace_all(&head, "[path]").into_owned();
         t = f.email.replace_all(&t, "[email]").into_owned();
@@ -124,7 +124,7 @@ impl Privacy {
     /// Plain one-line text: hidden characters dropped, private data replaced, cut at 500 characters.
     pub fn clean(&self, s: &str) -> String {
         let head: String = s.chars().take(MAX_READ).collect();
-        let mut t: String = head.chars().filter(|c| !hidden(*c) || c.is_control() && c.is_whitespace()).map(|c| if c.is_control() { ' ' } else { c }).collect();
+        let mut t: String = head.chars().filter(|c| !is_hidden(*c) || c.is_control() && c.is_whitespace()).map(|c| if c.is_control() { ' ' } else { c }).collect();
         let f = fixed();
         t = f.profile.replace_all(&t, "[path]").into_owned();
         t = f.email.replace_all(&t, "[email]").into_owned();

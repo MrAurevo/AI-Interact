@@ -3,7 +3,8 @@
 //! progress comes from them. No particular document is needed, and nothing is asked of the form. Pure: texts in, facts out.
 use super::folder::{self, finish, mark, state_of, Coordination, Lot, Mark, Parts, Progress, Team, Who, DONE};
 use super::folder_words as w;
-use super::made::Mate;
+use super::made::{Mate, Over};
+use super::next;
 use super::privacy::Privacy;
 use regex::Regex;
 use std::sync::OnceLock;
@@ -13,6 +14,7 @@ const MAX_TEXT: usize = 300;
 /// AIs whose name is recognised in a heading even when the form did not list them.
 const KNOWN: [&str; 14] = ["claude", "codex", "gemini", "muse", "copilot", "cursor", "chatgpt", "grok", "mistral", "deepseek", "qwen", "kimi", "windsurf", "antigravity"];
 
+#[derive(Clone, Copy, Default)]
 pub struct Own<'a> {
     pub id: &'a str,
     pub title: &'a str,
@@ -24,6 +26,11 @@ pub struct Own<'a> {
     pub files_ms: Option<i64>,
     /// What was finished in these files before it was made (`finished`): the work of before is not the progress of this one.
     pub old: &'a [u32],
+    /// It follows another mission in the same files (`Made::inherited`, `Made::past`).
+    pub inherited: bool,
+    pub past: &'a [String],
+    /// It is over and another one goes on there (`Made::over`).
+    pub over: Option<&'a Over>,
 }
 
 /// The text of a file, whatever Windows program wrote it: UTF-8, UTF-16 with its mark, or the older one-byte text.
@@ -620,33 +627,19 @@ struct About<'a> {
 }
 /// The tasks: first in the part with this identifier, then in everything, as a list kept elsewhere in the file is its list. Never in
 /// everything when another coordination is there.
-fn tasks<'a>(rd: &mut Reader, texts: &Texts<'a>, id: &str) -> About<'a> {
+fn tasks<'a>(rd: &mut Reader, texts: &Texts<'a>, id: &str, past: &[String]) -> About<'a> {
     rd.sync();
     let found: Vec<Section> = texts.iter().map(|(_, t)| section(t, id, &rd.names)).filter(|s| !s.lines.is_empty()).collect();
     let shared = texts.iter().flat_map(|(_, t)| t.iter()).any(|l| match heading(l) {
-        Some((_, h)) => names_other(&h, id),
-        None => mark(l, "mission").is_some_and(|m| !m.get("id").is_empty() && !m.get("id").eq_ignore_ascii_case(id)),
+        Some((_, h)) => names_other(&h, id) && !past.iter().any(|p| names_id(&h, p)),
+        None => mark(l, "mission").is_some_and(|m| !m.get("id").is_empty() && !m.get("id").eq_ignore_ascii_case(id) && !past.iter().any(|p| m.get("id").eq_ignore_ascii_case(p))),
     });
     let titled = found.iter().any(|s| s.titled);
     let parts: Vec<Vec<&str>> = found.into_iter().map(|s| s.lines).collect();
     let whole: Vec<Vec<&str>> = if shared { Vec::new() } else { texts.iter().map(|(_, t)| t.clone()).collect() };
     let mut of_its_own = false;
     for (group, of_it) in [(&parts, titled), (&whole, false)] {
-        for t in group.iter() {
-            // Each file has its own form: a table here, boxes there.
-            let n = rd.lots.len();
-            for way in 0..4 {
-                match way {
-                    0 => rd.tables(t),
-                    1 => rd.boxes(t),
-                    2 => rd.lists(t),
-                    _ => rd.headings(t, id),
-                }
-                if rd.lots.len() > n || rd.cut {
-                    break;
-                }
-            }
-        }
+        read_all(rd, group, id);
         if !rd.lots.is_empty() {
             of_its_own = of_it;
             break;
@@ -655,19 +648,161 @@ fn tasks<'a>(rd: &mut Reader, texts: &Texts<'a>, id: &str) -> About<'a> {
     About { parts, whole, shared, titled: of_its_own }
 }
 
+/// Each file has its own form: a table here, boxes there.
+fn read_all(rd: &mut Reader, group: &[Vec<&str>], id: &str) {
+    for t in group.iter() {
+        let n = rd.lots.len();
+        for way in 0..4 {
+            match way {
+                0 => rd.tables(t),
+                1 => rd.boxes(t),
+                2 => rd.lists(t),
+                _ => rd.headings(t, id),
+            }
+            if rd.lots.len() > n || rd.cut {
+                break;
+            }
+        }
+    }
+}
+
 /// The finished tasks of files where nothing is left to do, as they are when a new coordination is made with them: they belong to the
 /// work of before. Empty when something is still open there: that list goes on.
 pub fn finished(docs: &[(String, String)], own: &Own) -> Vec<u32> {
     let pr = Privacy::default();
     let mut team = team_of(own, "", &pr);
     let mut rd = Reader { team: &mut team, names: Vec::new(), lots: Vec::new(), prints: Vec::new(), cut: false, said: Vec::new() };
-    let about = tasks(&mut rd, &texts_of(docs), own.id);
+    let about = tasks(&mut rd, &texts_of(docs), own.id, own.past);
     if about.titled || !rd.lots.iter().all(|l| l.is_done() || l.state == "cancelled") { Vec::new() } else { rd.prints }
+}
+
+/// What files of the owner's own hold at the moment they choose to wait for the next mission: none of it is that mission.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Before {
+    /// The tasks that are finished, and those that were left aside.
+    pub old: Vec<u32>,
+    pub left: Vec<u32>,
+    /// The other missions named there that are older, or over.
+    pub ids: Vec<String>,
+}
+
+/// Every task of these files, and whether it is settled. Of a file that holds several coordinations, only those of this one.
+fn tasks_now(texts: &Texts, own: &Own) -> (Vec<(u32, bool)>, bool) {
+    let pr = Privacy::default();
+    let mut team = team_of(own, "", &pr);
+    let mut rd = Reader { team: &mut team, names: Vec::new(), lots: Vec::new(), prints: Vec::new(), cut: false, said: Vec::new() };
+    let about = tasks(&mut rd, texts, own.id, own.past);
+    if about.titled && !about.shared {
+        // The ones written beside its own part count too.
+        (rd.lots, rd.prints, rd.cut) = (Vec::new(), Vec::new(), false);
+        read_all(&mut rd, &about.whole, own.id);
+    }
+    let of = rd.prints.iter().zip(&rd.lots).map(|(p, l)| (*p, l.is_done() || l.state == "cancelled")).collect();
+    (of, about.shared)
+}
+
+/// The other missions these files name, each with the title its heading gives: on a line of their own, or in a heading with the same
+/// letters (`VIDEOS-02` for `VIDEOS-01`).
+fn others_in(texts: &Texts, own: &Own) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for l in texts.iter().flat_map(|(_, t)| t.iter()) {
+        let (id, title) = match heading(l) {
+            Some((_, h)) => {
+                let cut = |c: char| !(c.is_alphanumeric() || matches!(c, '-' | '.' | '_'));
+                let Some(x) = h.split(cut).map(|w| w.trim_matches(['-', '.', '_'])).find(|w| next::same_letters(w, own.id)) else { continue };
+                let rest = h.split_once(x).map_or("", |(_, r)| r).trim_start_matches(|c: char| !c.is_alphanumeric());
+                (x.to_string(), plain(rest))
+            }
+            None => match mark(l, "mission") {
+                Some(m) => (m.get("id").to_string(), m.get("title").to_string()),
+                None => continue,
+            },
+        };
+        if !folder::good_id(&id) || id.eq_ignore_ascii_case(own.id) || own.past.iter().any(|p| p.eq_ignore_ascii_case(&id)) {
+            continue;
+        }
+        match out.iter().position(|(i, _)| i.eq_ignore_ascii_case(&id)) {
+            Some(n) if out[n].1.is_empty() => out[n].1 = title,
+            Some(_) => {}
+            None if out.len() < 200 => out.push((id, title)),
+            None => {}
+        }
+    }
+    out
+}
+/// The mission `id` of these files is not finished.
+fn is_open(docs: &[(String, String)], own: &Own, id: &str, old: &[u32]) -> bool {
+    let past: Vec<String> = own.past.iter().cloned().chain([own.id.to_string()]).collect();
+    let as_next = Own { id, title: "", old, inherited: true, past: &past, since: 0, files_ms: Some(1), over: None, ..*own };
+    matches!(next::end_of(&parse(docs, &as_next, "", &Privacy::default(), i64::MAX / 2), true), next::End::Open | next::End::Unsure)
+}
+
+/// `taken`: the missions that have a card. One that has none and comes after this one is the next one already.
+pub fn before(docs: &[(String, String)], own: &Own, taken: &[String]) -> Before {
+    let texts = texts_of(docs);
+    let (now, _) = tasks_now(&texts, own);
+    let of = |done: bool| now.iter().filter(|t| t.1 == done).map(|t| t.0).collect::<Vec<u32>>();
+    let (old, left) = (of(true), of(false));
+    let number = |id: &str| next::split_number(id).map_or(0, |x| x.1);
+    let later = |id: &str| next::same_letters(id, own.id) && number(id) > number(own.id) && !taken.iter().any(|t| t.eq_ignore_ascii_case(id)) && is_open(docs, own, id, &old);
+    let ids = others_in(&texts, own).into_iter().map(|x| x.0).filter(|id| !later(id)).collect();
+    Before { old, left, ids }
+}
+
+/// The next mission in the files of this one: a new identifier that is not finished (with its title), or tasks that are not. `known`:
+/// the missions that were there before. `Some((None, _))`: tasks without an identifier.
+pub fn next_in(docs: &[(String, String)], own: &Own, was: &Before, known: &[String]) -> Option<(Option<String>, String)> {
+    let texts = texts_of(docs);
+    let new: Vec<(String, String)> = others_in(&texts, own).into_iter().filter(|(id, _)| !known.iter().chain(&was.ids).any(|k| k.eq_ignore_ascii_case(id)) && is_open(docs, own, id, &was.old)).collect();
+    let ids: Vec<&str> = new.iter().map(|x| x.0.as_str()).collect();
+    if let Some(id) = next::pick_id(own.id, &ids) {
+        return new.iter().find(|x| x.0 == id).map(|x| (Some(x.0.clone()), x.1.clone()));
+    }
+    let (now, shared) = tasks_now(&texts, own);
+    // Several coordinations in the same files, or one that is over already: tasks with no identifier may be for any of them.
+    let begun = !shared && own.over.is_none() && new.is_empty() && now.iter().any(|(p, done)| !done && !was.left.contains(p));
+    begun.then(|| (None, String::new()))
+}
+
+/// The AIs of the form with the agents that only these files name (`folder::named_crew`), or nothing. Those of another coordination kept
+/// in the same files are not looked at.
+fn named_in(own: &Own, texts: &Texts, owner_name: &str, pr: &Privacy) -> Vec<Mate> {
+    let crew = if own.inherited { folder::crew_after } else { folder::named_crew };
+    let look = |t: &[Vec<&str>]| crew(own.members, "", &t.iter().flat_map(|t| who_cells(t)).collect::<Vec<_>>());
+    if look(&texts.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>()).is_empty() {
+        return Vec::new();
+    }
+    let mut team = team_of(own, owner_name, pr);
+    let mut rd = Reader { team: &mut team, names: Vec::new(), lots: Vec::new(), prints: Vec::new(), cut: false, said: Vec::new() };
+    let about = tasks(&mut rd, texts, own.id, own.past);
+    look(if about.parts.is_empty() { &about.whole } else { &about.parts })
+}
+/// Who does what, in the tables that also say where it stands.
+fn who_cells(all: &[&str]) -> Vec<String> {
+    let (mut out, mut i) = (Vec::new(), 0);
+    while i + 1 < all.len() {
+        let table = all[i].contains('|') && all[i + 1].contains('|') && folder::is_rule(&folder::cells(all[i + 1]));
+        let cols: Vec<_> = if table { folder::cells(all[i]).iter().map(|h| column(h)).collect() } else { Vec::new() };
+        i += 1;
+        if !table {
+            continue;
+        }
+        let place = |k: &str| cols.iter().position(|c| *c == Some(k));
+        let who = place("owner").or_else(|| place("ai")).filter(|_| place("state").or_else(|| place("tick")).is_some());
+        i += 1;
+        while let Some(l) = all.get(i).filter(|l| l.contains('|')) {
+            out.extend(who.and_then(|p| folder::cells(l).into_iter().nth(p)));
+            i += 1;
+        }
+    }
+    out
 }
 
 /// What these files say of the coordination. They are all read the same way, whatever their names.
 pub fn parse(docs: &[(String, String)], own: &Own, owner_name: &str, pr: &Privacy, now: i64) -> Coordination {
     let texts = texts_of(docs);
+    let named = named_in(own, &texts, owner_name, pr);
+    let own = &Own { members: if named.is_empty() { own.members } else { &named }, ..*own };
     let mut team = team_of(own, owner_name, pr);
 
     // The line of this coordination. The one of another mission, kept in the same file, is never taken for it.
@@ -679,12 +814,32 @@ pub fn parse(docs: &[(String, String)], own: &Own, owner_name: &str, pr: &Privac
     }
 
     let mut rd = Reader { team: &mut team, names: Vec::new(), lots: Vec::new(), prints: Vec::new(), cut: false, said: Vec::new() };
-    let About { parts, whole, shared, titled } = tasks(&mut rd, &texts, own.id);
-    if !titled && !own.old.is_empty() {
-        let mut prints = std::mem::take(&mut rd.prints).into_iter();
-        rd.lots.retain(|l| prints.next().is_none_or(|p| !(l.is_done() && own.old.contains(&p))));
+    let About { mut parts, whole, shared, titled } = tasks(&mut rd, &texts, own.id, own.past);
+    // The heading of the mission before got the identifier of this one: what was finished under it is not of this one.
+    let renamed = || own.inherited && !texts.iter().flat_map(|(_, t)| t.iter()).filter_map(|l| heading(l)).any(|(_, h)| own.past.iter().any(|p| names_id(&h, p)));
+    if let Some(o) = own.over {
+        // The files are about another one by now: of them, only its own tasks.
+        (rd.lots, rd.prints, rd.cut) = (Vec::new(), Vec::new(), false);
+        read_all(&mut rd, &texts.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>(), own.id);
+        let (mut left, mut prints) = (o.tasks.clone(), std::mem::take(&mut rd.prints).into_iter());
+        rd.lots.retain(|l| {
+            let at = prints.next().and_then(|p| left.iter().position(|x| *x == p)).filter(|_| l.is_done() || l.state == "cancelled");
+            at.map(|i| left.swap_remove(i)).is_some()
+        });
+        rd.said.clear();
+        parts = vec![Vec::new()];
+    } else if !own.old.is_empty() && (!titled || renamed()) {
+        let (mut old, mut prints) = (own.old.to_vec(), std::mem::take(&mut rd.prints).into_iter());
+        rd.lots.retain(|l| {
+            let at = prints.next().and_then(|p| old.iter().position(|x| *x == p)).filter(|_| l.is_done());
+            if let Some(i) = at.filter(|_| own.inherited) {
+                old.swap_remove(i); // a new task may have the words of an old one: each counts for one
+            }
+            at.is_none()
+        });
     }
-    let about = if parts.is_empty() { &whole } else { &parts };
+    let parts_empty = parts.is_empty();
+    let about = if parts_empty { &whole } else { &parts };
     let mut share = None;
     for t in about {
         let mut at = Path::default();
@@ -731,6 +886,9 @@ pub fn parse(docs: &[(String, String)], own: &Own, owner_name: &str, pr: &Privac
         None => told.filter(|t| t.0 != "unknown").map_or_else(|| worked_out(&lots), |t| t.0),
     };
     let state = if state == "unknown" { if changed { worked_out(&lots) } else { "ready" } } else { state };
+    // "Finished", said of the mission before in the same files.
+    let state = if own.inherited && line.is_none() && matches!(state, "delivered" | "validated" | "closed") { worked_out(&lots) } else { state };
+    let state = if own.over.is_some() { "closed" } else { state };
     let heading_of = |m: &Mark| Some(m.get("title").to_string()).filter(|t| !t.is_empty());
     let locks = docs.iter().find(|(n, _)| is_locks(n)).map(|(_, t)| t.as_str());
     let at = line.and_then(|m| m.at(now));
@@ -762,7 +920,19 @@ pub fn parse(docs: &[(String, String)], own: &Own, owner_name: &str, pr: &Privac
     c.progress = if cut { None } else { c.progress };
     if c.lots.is_empty() {
         // "100 %" written before it was made is the work of before.
-        c.progress = share.filter(|n| changed || *n < 100).map(|percent| Progress { done: 0, total: 0, percent, weighted: false });
+        c.progress = share.filter(|n| (changed || *n < 100) && !(own.inherited && parts_empty)).map(|percent| Progress { done: 0, total: 0, percent, weighted: false });
+    }
+    if let Some(o) = own.over.filter(|_| c.lots.is_empty() && !cut) {
+        c.progress = (o.total > 0).then(|| Progress { done: o.done, total: o.total, percent: 100, weighted: false });
+    }
+    if own.inherited {
+        // The team is the one of before, until the documents say who takes part.
+        let named = |m: &folder::Member| m.total > 0 || m.report_state.is_some() || c.lots.iter().any(|l| l.owners.contains(&m.key)) || m.from != "none";
+        if folder::is_written(c.members.iter().filter(|m| named(m)).count(), &c.lots) {
+            let keep: Vec<bool> = c.members.iter().map(|m| m.lead || named(m)).collect();
+            let mut keep = keep.into_iter();
+            c.members.retain(|_| keep.next().unwrap_or(true));
+        }
     }
     // No line says that the mission is closed in these files: nobody is asked to close it.
     c.to_close &= line.is_some();
@@ -789,7 +959,7 @@ mod tests {
     fn own(old: &[u32], written: bool) -> Own<'_> {
         static TEAM: OnceLock<Vec<Mate>> = OnceLock::new();
         let members = TEAM.get_or_init(|| vec![mate("Claude", "Lead", &[]), mate("Codex", "", &[])]);
-        Own { id: "atlas-004", title: "The engine", level: Some("simple"), members, since: NOW - 10_000, files_ms: Some(NOW - if written { 1_000 } else { 50_000 }), old }
+        Own { id: "atlas-004", title: "The engine", level: Some("simple"), members, since: NOW - 10_000, files_ms: Some(NOW - if written { 1_000 } else { 50_000 }), old, ..Own::default() }
     }
     fn read(files: &[(&str, &str)]) -> Coordination {
         parse(&docs(files), &own(&[], true), "Aurore", &Privacy::default(), NOW)
@@ -806,7 +976,7 @@ mod tests {
     /// One AI that leads its own agents, and another one beside.
     fn with_agents(t: &str) -> Coordination {
         let team = [mate("Claude", "", &["orchestrateur", "dev", "concepteur", "code-reviewer", "tests"]), mate("Codex", "", &["explorer", "tests"])];
-        let o = Own { id: "atlas-004", title: "The engine", level: None, members: &team, since: NOW - 10_000, files_ms: Some(NOW - 1_000), old: &[] };
+        let o = Own { id: "atlas-004", title: "The engine", level: None, members: &team, since: NOW - 10_000, files_ms: Some(NOW - 1_000), ..Own::default() };
         parse(&docs(&[("suivi.md", t)]), &o, "Aurore", &Privacy::default(), NOW)
     }
     /// `Codex: explorer 1/2 doing`: the agents of each AI that have something to do.
@@ -828,6 +998,19 @@ mod tests {
         assert_eq!(c.lots[0].owners, ["CLAUDE"]);
         assert_eq!((c.lots[0].agents[0].ai.as_str(), c.lots[0].agents[0].name.as_str()), ("CLAUDE", "dev"));
         assert!(c.lots[7].agents.is_empty());
+    }
+
+    #[test]
+    fn agents_that_only_the_files_name_are_there_too() {
+        let team = [mate("Claude", "", &[]), mate("Codex", "", &[])];
+        let o = Own { id: "atlas-004", title: "The engine", level: None, members: &team, since: NOW - 10_000, files_ms: Some(NOW - 1_000), ..Own::default() };
+        let read = |t: &str| parse(&docs(&[("suivi.md", t)]), &o, "Aurore", &Privacy::default(), NOW);
+        let rows = "| Tâche | Qui | État |\n|---|---|---|\n| Les piles | Claude (Maçon) | fait |\n| Le verre | Claude (Vitrail) | en cours |\n| Le tri | Codex (relecture) | à faire |\n";
+        let c = read(&format!("{rows}\n## Notes\n- [ ] Maçon : le parapet\n"));
+        assert_eq!((names(&c), hands(&c)), (vec!["Claude", "Codex"], vec!["Claude: Maçon 1/1 delivered".to_string(), "Claude: Vitrail 0/1 doing".to_string()]));
+        // Kept in the same file, the agents of another coordination stay its own.
+        let c = read(&format!("# atlas-003\n\n{rows}\n# atlas-004\n\n| Tâche | Qui | État |\n|---|---|---|\n| Le pont | Claude | en cours |\n"));
+        assert!(c.members.iter().all(|m| m.agents.is_empty()), "{:?}", c.members);
     }
 
     #[test]
@@ -951,7 +1134,7 @@ mod tests {
     #[test]
     fn nothing_was_written_since_it_was_made() {
         let docs = vec![("agent.md".to_string(), "# Rules\n".to_string())];
-        let own = Own { id: "atlas-004", title: "x", level: None, members: &[mate("Claude", "", &[])], since: NOW, files_ms: Some(NOW - 5_000), old: &[] };
+        let own = Own { id: "atlas-004", title: "x", level: None, members: &[mate("Claude", "", &[])], since: NOW, files_ms: Some(NOW - 5_000), ..Own::default() };
         assert_eq!(parse(&docs, &own, "", &Privacy::default(), NOW).state, "ready");
     }
 
@@ -1131,5 +1314,101 @@ mod tests {
             assert_eq!(c.lots[0].owners, ["CODEX"]);
             assert_eq!((c.state, c.title.as_deref()), ("doing", Some("The engine")));
         }
+    }
+
+    // ---- the next mission in the same files
+
+    fn first<'a>(team: &'a [Mate]) -> Own<'a> {
+        Own { id: "FILMS-01", title: "The first film", members: team, since: NOW - 90_000, files_ms: Some(NOW - 50_000), ..Own::default() }
+    }
+    fn crew() -> [Mate; 2] {
+        let mut t = [mate("Claude", "Pictures", &["dev", "tests"]), mate("Codex", "Sound", &[])];
+        t[0].agents[0].about = "writes it".into();
+        t
+    }
+    /// The file when the first one ended, then what is written in it: the next mission that is found, as it is read.
+    fn goes_on(done: &str, after: &str) -> Option<(Option<String>, String, Coordination)> {
+        let team = crew();
+        let was = before(&docs(&[("suivi.md", done)]), &first(&team), &[]);
+        let texts = docs(&[("suivi.md", after)]);
+        let (id, title) = next_in(&texts, &first(&team), &was, &["FILMS-01".into()])?;
+        let past = ["FILMS-01".to_string()];
+        let name = id.clone().unwrap_or("FILMS-02".into());
+        let o = Own { id: &name, title: &title, members: &team, since: NOW - 40_000, files_ms: Some(NOW - 1_000), old: &was.old, inherited: true, past: &past, ..Own::default() };
+        let c = parse(&texts, &o, "Aurore", &Privacy::default(), NOW);
+        Some((id, title, c))
+    }
+    const DONE_TABLE: &str = "# Films\n\n| Task | Who | State |\n|---|---|---|\n| Script | Claude | done |\n| Review | Codex | done |\n";
+
+    #[test]
+    fn tasks_added_to_a_finished_list_are_the_next_mission() {
+        assert!(goes_on(DONE_TABLE, DONE_TABLE).is_none());
+        assert!(goes_on(DONE_TABLE, &format!("{DONE_TABLE}| Poster | Codex | done |\n")).is_none(), "one more finished task starts nothing");
+        let (id, _, c) = goes_on(DONE_TABLE, &format!("{DONE_TABLE}| Cut | Claude (dev) | doing |\n| Review | Codex | done |\n")).unwrap();
+        assert_eq!((id, c.state, bar(&c)), (None, "doing", (1, 2, 50)), "what was finished before is not counted, a new task with the same words is");
+        assert_eq!(hands(&c), ["Claude: dev 0/1 doing"]);
+        assert_eq!((of(&c, "CLAUDE").role.as_deref(), of(&c, "CODEX").role.as_deref()), (Some("Pictures"), Some("Sound")));
+        // A mission closed by its line with one task left aside: that one starts nothing.
+        let left = "<!-- mission id=\"FILMS-01\" status=\"completed\" -->\n- [x] Script\n- [ ] Poster\n";
+        assert!(goes_on(left, left).is_none());
+        assert!(goes_on(left, &format!("{left}- [ ] Cut\n")).is_some());
+    }
+
+    #[test]
+    fn a_new_identifier_in_the_same_file_is_the_next_mission() {
+        let line = |id: &str, status: &str| format!("<!-- mission id=\"{id}\" title=\"About {id}\" owner=\"Claude\" status=\"{status}\" -->\n");
+        // The line is replaced, above the same list.
+        let was = line("FILMS-01", "completed") + DONE_TABLE;
+        let (id, _, c) = goes_on(&was, &(line("FILMS-02", "in_progress") + DONE_TABLE)).unwrap();
+        assert_eq!((id.as_deref(), c.title.as_deref(), c.state, c.lots.len(), c.progress.is_none()), (Some("FILMS-02"), Some("About FILMS-02"), "doing", 0, true));
+        assert_eq!(names(&c), ["Claude", "Codex"], "nobody is named yet: the same team");
+        // Under a heading of its own, with the title it gives; the old part stays.
+        let old = format!("## FILMS-01: the first\n{}", DONE_TABLE.replace("# Films\n\n", ""));
+        let (id, title, c) = goes_on(&old, &format!("{old}\n## FILMS-02 — The sea\n\n| Task | Who | State |\n|---|---|---|\n| Review | Claude | done |\n| Waves | Gemini | doing |\n")).unwrap();
+        assert_eq!((id.as_deref(), title.as_str(), bar(&c)), (Some("FILMS-02"), "The sea", (1, 2, 50)));
+        assert_eq!(names(&c), ["Claude", "Gemini"], "the team that is written wins");
+        // The heading got the new identifier: what was finished under it stays out.
+        let (_, _, c) = goes_on(&old, &(old.replace("FILMS-01: the first", "FILMS-02: the sea") + "| Waves | Codex | to do |\n")).unwrap();
+        assert_eq!(bar(&c), (0, 1, 0));
+        // Finished or cancelled already, or of before: not the next one.
+        for status in ["completed", "cancelled"] {
+            assert!(goes_on(&was, &(was.clone() + &line("FILMS-02", status))).is_none(), "{status}");
+        }
+        let two = line("FILMS-00", "in_progress") + "- [ ] Never done\n" + &was;
+        assert!(goes_on(&two, &two).is_none());
+        // Other letters, on a line of its own.
+        assert_eq!(goes_on(&was, &(was.clone() + &line("SEA-1", "ready") + "- [ ] Waves\n")).unwrap().0.as_deref(), Some("SEA-1"));
+    }
+
+    #[test]
+    fn the_next_one_written_before_the_owner_answered_is_found_too() {
+        let team = crew();
+        let t = docs(&[("suivi.md", "## FILMS-01\n- [x] Script\n\n## FILMS-02\n- [ ] Waves\n\n## FILMS-03\n- [x] Stars\n")]);
+        let was = before(&t, &first(&team), &[]);
+        assert_eq!(was.ids, ["FILMS-03"]);
+        assert_eq!(next_in(&t, &first(&team), &was, &[]).unwrap().0.as_deref(), Some("FILMS-02"));
+        assert_eq!(before(&t, &first(&team), &["films-02".into()]).ids, ["FILMS-02", "FILMS-03"], "it has a card of its own");
+    }
+
+    #[test]
+    fn a_mission_that_is_over_keeps_its_own_tasks() {
+        let team = crew();
+        let was = before(&docs(&[("suivi.md", DONE_TABLE)]), &first(&team), &[]);
+        let over = Over { tasks: was.old, done: 2, total: 2 };
+        let o = Own { over: Some(&over), ..first(&team) };
+        let of = |t: &str| parse(&docs(&[("suivi.md", t)]), &o, "Aurore", &Privacy::default(), NOW);
+        let c = of(&format!("{DONE_TABLE}| Cut | Claude | blocked |\n| Review | Codex | doing |\n\n## FILMS-02\nStatus: blocked\n"));
+        assert_eq!((c.state, bar(&c), c.lots.len(), c.to_close), ("closed", (2, 2, 100), 2, false));
+        assert_eq!(next::end_of(&c, true), next::End::Finished);
+        let c = of("# FILMS-02\n- [ ] Waves\n");
+        assert_eq!((c.state, bar(&c), c.lots.len()), ("closed", (2, 2, 100), 0), "the old list was taken away");
+    }
+
+    #[test]
+    fn the_agents_of_the_new_documents_win() {
+        let (_, _, c) = goes_on(DONE_TABLE, &format!("{DONE_TABLE}| Cut | Claude (painter) | doing |\n| Waves | Claude (writer) | doing |\n")).unwrap();
+        assert_eq!(c.members[0].agents.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["painter", "writer"]);
+        let (_, _, c) = goes_on(DONE_TABLE, &format!("{DONE_TABLE}| Cut | Claude (dev) | doing |\n| Waves | Claude (writer) | doing |\n")).unwrap();
+        assert_eq!(c.members[0].agents.iter().map(|a| (a.name.as_str(), a.about.as_str())).collect::<Vec<_>>(), [("dev", "writes it"), ("writer", "")]);
     }
 }

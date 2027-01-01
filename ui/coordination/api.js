@@ -11,8 +11,17 @@ export function createCoordinationApi(invoke) {
     look: (path, denied = []) => invoke('look_for_coordination', { path, denied }),
     /** The AIs and the agents already there, `also` = `{ files, dirs, agentDirs }`: what the owner added to the folder of the project. */
     lookAgents: (path, also, denied = []) => invoke('look_for_agents', { path, also, denied }),
+    // The projects that already have conversations with Claude or Codex, and the conversations of one of them: titles and dates only, never
+    // what was said. Then one of them, or a new one with the message in it, opened in the app of that AI.
+    projects: () => invoke('list_coordination_projects'),
+    talks: (path, denied = []) => invoke('list_coordination_talks', { path, denied }),
+    openTalk: (key, { ai, id = '', text = '' }) => invoke('open_coordination_talk', { key, ai, id, text }),
+    // What to paste in a terminal when its app cannot take the conversation: `{ command }`, '' when the program was not found.
+    talkCommand: (key, { ai, id }) => invoke('coordination_talk_command', { key, ai, id }),
     // The button "Create": adds the project when it is new, gives the identifier and keeps the tile. Nothing is written in the project.
     create: (ask) => invoke('create_coordination', { ask }),
+    // A finished mission: `wait` for the next one with the same team, `close` it, or `ask` again. Kept by the app, never written in a document.
+    settle: (key, choice) => invoke('settle_coordination', { key, choice }),
     forgetMade: (key) => invoke('forget_coordination', { key }),
     // Windows' own window to pick files: `[{ path, state }]`, empty when the user gave up.
     chooseFiles: (start) => invoke('choose_coordination_files', { start }),

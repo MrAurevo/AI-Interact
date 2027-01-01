@@ -19,13 +19,13 @@ hooks, `~/.claude/settings.json` (after a backup). Memory files and `CLAUDE.md` 
 A project folder is written only on a click of yours: a file put back by "Undo what the AI did", a takeover document you confirm in the
 Coordination view, or coordination documents you tick for the Recycle Bin. The copy of the memory goes in a new folder you choose.
 
-Covered: the source in <https://github.com/Mr-Aurevo-X/AI-Interact> and builds made from it unchanged.
+Covered: the source in <https://github.com/MrAurevo/AI-Interact> and builds made from it unchanged.
 Modified copies are not covered.
 
 ## Reporting
 
 Please report security problems **privately** with a GitHub Security Advisory:
-<https://github.com/Mr-Aurevo-X/AI-Interact/security/advisories/new>, or by e-mail to `Mr-Aurevo-X@pm.me`.
+<https://github.com/MrAurevo/AI-Interact/security/advisories/new>, or by e-mail to `Mr-Aurevo-X@pm.me`.
 
 Do not open a public issue with exploit details. This is a one-person project: expect a first answer within a
 few weeks.
@@ -60,6 +60,10 @@ few weeks.
   refuses to touch a file that is not valid JSON.
 - **Session transcripts**: only paths, timestamps, session and tool ids, session titles, model names and token
   counts are read, never message content.
+- **Continuing a project** (Coordination view, application only): the app reads the start and the end of Claude Code and Codex conversation files
+  to get their title, date, folder and where they were started, never what was said, and changes none. Nothing is listed for a forbidden folder,
+  and the conversations of a private project are neither listed nor opened. Opening happens on your click only, through the links of the Claude
+  and Codex apps or `claude --desktop --resume <id>`, with the program found outside the project. Nothing is sent to an AI for you.
 - **External tools** (Tools page) are declared only in the app's own settings, never read from a scanned
   project. They are started directly, without a shell, with a time limit, and can be stopped (the whole
   process tree is ended). Their reports are written only under `%LOCALAPPDATA%\AI-Interact\reports\`.

@@ -9,7 +9,7 @@ import { newProject } from './board-model.js';
 import { h, icon, setText } from './dom.js';
 import { openHandoff } from './handoff.js';
 import { newDraft } from './start.js';
-import { draftOf } from './create.js';
+import { draftOf, kept } from './create.js';
 import { isSomething, settingsFrom } from './existing.js';
 import { openStart, placesText, rulesText } from './start-dialog.js';
 import {
@@ -27,6 +27,12 @@ const FIELDS = ['owner', 'next', 'project', 'priority', 'needs', 'updated', 'rep
 const LEVELS = [1, 2, 3, 4];
 const MAX_PROJECTS = 20;        // the backend keeps no more (git watches the files of the first six)
 
+/** What the owner chose in a form, in one string to compare. Left out: what the app finds or counts by itself, and the first screen's choice alone. */
+function choicesIn(draft) {
+  const { start, lead, team, talk, seen, agents, ...rest } = kept(draft);
+  return JSON.stringify([rest, team.map(({ name, role }) => [name, role]), team.findIndex((m) => m.id === lead), talk?.id || '']);
+}
+
 export function createCoordinationView(host, { api, t, now = Date.now, faceKey = () => 'blob', toast = () => {}, onClose = () => {} }) {
   let snap = null, seen = {}, open = false, timer = 0, tick = 0, lastSig = '', busy = false;
   let sel = null;                                   // { kind: 'mission' | 'agent' | 'change', id }
@@ -36,6 +42,8 @@ export function createCoordinationView(host, { api, t, now = Date.now, faceKey =
   const folded = new Set(['done']);                 // closed groups
   let width = 1200, dialog = null, settingsDialog = null, startDialog = null;
   let mode = 'board';                               // 'board' (a card per coordination) | 'full' (agents, missions, reservations)
+  let reveal = false;                               // back after a reload: what was open is scrolled to, once
+  let editing = null;                               // a tile being changed: { draft, was }, was = what it held when the form opened
   let draft = null;                                 // the coordination being prepared: kept while the app runs, until it is created
   const cards = new Map();                          // agent id -> { el, face, key }
 
@@ -137,6 +145,8 @@ export function createCoordinationView(host, { api, t, now = Date.now, faceKey =
     mark: async (ids, on) => { try { setSnap(await api.markAlerts(ids, on)); } catch (_) { toast(t('coord.form.failed'), true); } },
     showFiles: () => { setMode('full'); jumpCheck(); },
     showMission: (id) => { setMode('full'); const m = (snap?.missions ?? []).find((x) => x.id === id); if (m) folded.delete(groupOf(m, ownerName())); side = 'missions'; filter.project = ''; filter.agent = ''; select({ kind: 'mission', id }, null); focusOn(`mission-${id}`); },
+    // Nothing when it was kept, else why not.
+    settle: async (key, choice) => { try { setSnap(await api.settle(key, choice)); return null; } catch (e) { return String(e); } },
     addProject, editMade: (made) => openStartDialog(made),
     forget: async (key) => { try { setSnap(await api.forgetMade(key)); toast(t('coord.b.dropped')); } catch (_) { toast(t('coord.form.failed'), true); } forceRender(); },
   });
@@ -158,6 +168,7 @@ export function createCoordinationView(host, { api, t, now = Date.now, faceKey =
     if (focusKey) body.querySelector(`[data-fk="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
     else if (inBody && body.contains(at)) at.focus({ preventScroll: true });
     else if (inBody) body.querySelector('[data-fk]')?.focus({ preventScroll: true });
+    if (reveal && screenOf(snap) === 'data') { reveal = false; body.querySelector('.is-selected')?.scrollIntoView({ block: 'nearest' }); }
     tickTexts();
   }
 
@@ -480,7 +491,10 @@ export function createCoordinationView(host, { api, t, now = Date.now, faceKey =
     if (startDialog) return;
     if (!made) draft ??= newDraft();
     const opener = made ? document.activeElement : bStart;
-    startDialog = openStart({ host: document.body, t, api, draft: made ? draftOf(made, snap?.config) : draft, config: snap?.config ?? null, opener, onClose: () => { startDialog = null; },
+    if (made) { const d = draftOf(made, snap?.config); editing = { draft: d, was: choicesIn(d) }; }
+    startDialog = openStart({ host: document.body, t, api, draft: made ? editing.draft : draft, config: snap?.config ?? null, made: () => snap?.made ?? [], when: whenText, opener, onClose: () => { startDialog = null; editing = null; },
+      // The settings may be open behind, with folders typed and not saved yet.
+      denied: () => (body.querySelector('textarea[name="denied"]')?.value ?? '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean),
       onCreated: ({ key, id, snapshot }) => {
         if (!made) draft = null;
         // Moved to another project: it has a new number there, and the tile it had is not left behind.
@@ -489,7 +503,7 @@ export function createCoordinationView(host, { api, t, now = Date.now, faceKey =
         board.show(key);
         setSnap(snapshot); forceRender();
         body.querySelector('.cb-card.is-selected')?.scrollIntoView({ block: 'nearest' });
-        focusOn(`prompt-${key}`);
+        focusOn(`prompt-${key}`); focusOn(`talk-${key}`);
         toast(t(made ? 'coord.new.changed' : 'coord.new.created', { id }));
       } });
   }
@@ -534,6 +548,7 @@ export function createCoordinationView(host, { api, t, now = Date.now, faceKey =
           for (const r of [...rows.children]) if (![...r.querySelectorAll('input[type=text]')].some((i) => i.value.trim())) r.remove();
           for (const p of next.projects.slice(0, left)) addRow(p);
           say(x('set.taken'));
+          root.dispatchEvent(new Event('input', { bubbles: true }));
           (denied.value.trim() ? root : denied).focus();
         }, { cls: 'is-accent' }) : isSomething(seen) && (seen.places.length || seen.projects.length) ? x('set.same') : null);
     }
@@ -579,6 +594,8 @@ export function createCoordinationView(host, { api, t, now = Date.now, faceKey =
       h('fieldset', { cls: 'cb-fieldset' }, h('legend', { text: t('coord.form.projects') }), h('small', { text: t('coord.form.projectsHint') }), rows,
         btn(t('coord.form.addProject'), () => { if (rows.children.length < MAX_PROJECTS) addRow(); }, { ic: 'plus' })),
       field(t('coord.form.denied'), denied, t('coord.form.deniedHint')), err);
+    form.addEventListener('input', () => { form.dataset.typed = '1'; });   // not saved yet: asked before a reload
+    if (line) form.dataset.typed = '1';
     const go = h('button', { cls: 'cb-btn is-accent', attrs: { type: 'submit' }, text: submitText });
     form.append(h('div', { cls: 'cb-formfoot' }, go));
     function showErr(msg) { err.hidden = false; setText(err, msg); }
@@ -676,6 +693,17 @@ export function createCoordinationView(host, { api, t, now = Date.now, faceKey =
     /** Open or close the view (the backend reads documents only while it is open). */
     show(on) { if (on) start(); else stop(); },
     isOpen: () => open,
+    /** What is open in the view, for a page that reloads, and the way back to it. */
+    place: () => ({ mode, sel, tab, side, filter: { ...filter }, board: board.place() }),
+    goBack(p) {
+      if (p.mode === 'full') { mode = 'full'; modeText(); }
+      sel = p.sel ?? null; tab = p.tab ?? tab; side = p.side ?? side; Object.assign(filter, p.filter);
+      board.goBack(p.board ?? {});
+      reveal = true;
+    },
+    /** Choices a reload would lose: a coordination being prepared (its window open or not), a tile being changed, settings typed. */
+    unsaved: () => (!!draft && choicesIn(draft) !== choicesIn(newDraft())) || (!!editing && choicesIn(editing.draft) !== editing.was)
+      || [settingsDialog?.querySelector('form'), offForm?.el].some((f) => f?.dataset.typed),
     /** Event `mem://coordination` (a revision number): pull again when it moved. */
     poke(revision) { if (open && revision !== snap?.revision) pull(true); },
     /** A session chip was clicked: select that agent. */

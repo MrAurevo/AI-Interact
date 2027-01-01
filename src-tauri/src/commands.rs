@@ -350,41 +350,61 @@ impl SettingsDto {
     pub fn load(data: &Path) -> SettingsDto {
         let file = Self::file(data);
         let Ok(bytes) = std::fs::read(&file) else { return SettingsDto::default() };
-        let parsed = std::str::from_utf8(&bytes)
-            .ok()
-            .and_then(|t| serde_json::from_str::<SettingsDto>(t.trim_start_matches('\u{feff}')).ok());
-        if let Some(mut s) = parsed {
-            if let Some(old) = s.code_root.take() {
-                if s.code_roots.is_empty() && !old.trim().is_empty() {
-                    s.code_roots = vec![old];
-                }
+        Self::parse(&bytes).unwrap_or_else(|| {
+            if let Err(e) = Self::set_aside(data) {
+                crate::live::log(&format!("invalid settings not set aside: {e}"));
             }
-            if !CORNER_MODES.contains(&s.corner_mode.as_str()) {
-                s.corner_mode = "faces".into();
-            }
-            if !CONTEXT_LIMITS.contains(&s.context_limit.as_str()) {
-                s.context_limit = "auto".into();
-            }
-            s.context_learned.retain(|k, v| !k.trim().is_empty() && *v > 0);
-            s.visual_style = style_name(&s.visual_style).into();
-            s.tools = memcore_core::tools::sanitize_tools(std::mem::take(&mut s.tools));
-            memcore_core::tools::upgrade_presets(&mut s.tools);
-            s.face_tiles = std::mem::take(&mut s.face_tiles)
-                .into_iter()
-                .filter_map(|(k, p)| p.clamped().map(|p| (k, p)))
-                .collect();
-            return s;
+            SettingsDto::default()
+        })
+    }
+
+    /// The same while the app runs, without touching the file: `None` when it cannot be read or is invalid.
+    pub fn read_again(data: &Path) -> Option<SettingsDto> {
+        match std::fs::read(Self::file(data)) {
+            Ok(bytes) => Self::parse(&bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(SettingsDto::default()),
+            Err(_) => None,
         }
+    }
+
+    fn parse(bytes: &[u8]) -> Option<SettingsDto> {
+        let text = std::str::from_utf8(bytes).ok()?;
+        let mut s: SettingsDto = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+        if let Some(old) = s.code_root.take() {
+            if s.code_roots.is_empty() && !old.trim().is_empty() {
+                s.code_roots = vec![old];
+            }
+        }
+        if !CORNER_MODES.contains(&s.corner_mode.as_str()) {
+            s.corner_mode = "faces".into();
+        }
+        if !CONTEXT_LIMITS.contains(&s.context_limit.as_str()) {
+            s.context_limit = "auto".into();
+        }
+        s.context_learned.retain(|k, v| !k.trim().is_empty() && *v > 0);
+        s.visual_style = style_name(&s.visual_style).into();
+        s.tools = memcore_core::tools::sanitize_tools(std::mem::take(&mut s.tools));
+        memcore_core::tools::upgrade_presets(&mut s.tools);
+        s.face_tiles = std::mem::take(&mut s.face_tiles)
+            .into_iter()
+            .filter_map(|(k, p)| p.clamped().map(|p| (k, p)))
+            .collect();
+        Some(s)
+    }
+
+    fn set_aside(data: &Path) -> std::io::Result<()> {
         let aside = data.join(format!("settings.json.invalid-{}", now_ms()));
-        match std::fs::rename(&file, &aside) {
-            Ok(()) => crate::live::log(&format!("invalid settings set aside: {}", aside.display())),
-            Err(e) => crate::live::log(&format!("invalid settings not set aside: {e}")),
-        }
-        SettingsDto::default()
+        std::fs::rename(Self::file(data), &aside)?;
+        crate::live::log(&format!("invalid settings set aside: {}", aside.display()));
+        Ok(())
     }
 
     pub fn save(&self, data: &Path) -> std::io::Result<()> {
         std::fs::create_dir_all(data)?;
+        // Broken by hand while the app runs: kept aside, as at the start, never written over.
+        if std::fs::read(Self::file(data)).is_ok_and(|b| Self::parse(&b).is_none()) {
+            Self::set_aside(data)?;
+        }
         let text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
         let tmp = data.join("settings.json.tmp");
         std::fs::write(&tmp, text)?;
@@ -432,6 +452,38 @@ pub fn update_settings(live: &Live, change: impl FnOnce(&mut SettingsDto)) -> Re
     next.save(&core.paths.data).map_err(|e| format!("settings not saved: {e}"))?;
     core.settings = next.clone();
     Ok(next)
+}
+
+/// Two clicks in a row on "Reload" are one: the second waits for the first and reads nothing more.
+pub(crate) struct OneReload(std::sync::Mutex<Option<std::time::Instant>>);
+impl OneReload {
+    pub(crate) const fn new() -> OneReload {
+        OneReload(std::sync::Mutex::new(None))
+    }
+    pub(crate) fn run(&self, work: impl FnOnce()) {
+        let mut ended = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        if ended.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(1)) {
+            work();
+            *ended = Some(std::time::Instant::now());
+        }
+    }
+}
+
+/// The "Reload" button: what the app reads when it starts is read again, without closing it. Files are only read, and what is at work
+/// (tools, checks, watchers, the hook receiver) goes on. The page then loads itself again.
+#[tauri::command]
+pub async fn reload_app(app: AppHandle, live: State<'_, Live>, coord: State<'_, crate::coord::Coord>) -> Result<(), String> {
+    static ONE: OneReload = OneReload::new();
+    let (live, coord) = (live.inner().clone(), coord.inner().clone());
+    let work = move || {
+        ONE.run(|| {
+            let before = live.lock().settings.clone();
+            live.reload_from_disk();
+            crate::tray::follow_settings(&app, &before);
+            coord.reload();
+        })
+    };
+    tauri::async_runtime::spawn_blocking(work).await.map_err(|_| "failed".to_string())
 }
 
 /// Result of a code-roots change: the roots kept and why the others were dropped.
@@ -1527,6 +1579,25 @@ mod tests {
         assert_eq!(version_label(None), app);
         assert_eq!(version_label(Some("  ")), app);
         assert_eq!(version_label(Some("17.14")), format!("{app} · 17.14"));
+    }
+
+    #[test]
+    fn two_reloads_in_a_row_are_one() {
+        let (one, n) = (OneReload::new(), std::sync::atomic::AtomicUsize::new(0));
+        let work = || {
+            n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        };
+        std::thread::scope(|s| (0..3).for_each(|_| drop(s.spawn(|| one.run(work)))));
+        assert_eq!(n.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // One that fails does not block the next one, and a later click reads again.
+        *one.0.lock().unwrap() = None;
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| one.run(|| panic!("reload")))).is_err());
+        one.run(work);
+        assert_eq!(n.load(std::sync::atomic::Ordering::SeqCst), 2);
+        std::thread::sleep(std::time::Duration::from_millis(1_050));
+        one.run(work);
+        assert_eq!(n.load(std::sync::atomic::Ordering::SeqCst), 3);
     }
 
     fn write_settings(dir: &Path, json: &str) {

@@ -67,16 +67,24 @@ pub fn session_link(faces: &FacesDto, roots: &[PathBuf], id: &str) -> Result<Str
     app_link(roots, id)
 }
 
+/// The text of each file where the Claude app keeps a conversation, one at a time.
+pub fn app_texts(roots: &[PathBuf]) -> impl Iterator<Item = String> + '_ {
+    app_files(roots).filter_map(|path| std::fs::read_to_string(path).ok())
+}
+
+/// Where they are, for somebody who reads several at once.
+pub fn app_files(roots: &[PathBuf]) -> impl Iterator<Item = PathBuf> + '_ {
+    let folders = roots.iter().flat_map(|r| subfolders(r)).flat_map(|a| subfolders(&a));
+    folders.flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten()).filter_map(|file| {
+        let path = file.path();
+        (path.extension().is_some_and(|e| e == "json") && file.metadata().is_ok_and(|m| m.len() <= MAX_SESSION_FILE)).then_some(path)
+    })
+}
+
 /// The same for a session the caller already knows about, running or not (the "Where was I?" records).
 pub fn app_link(roots: &[PathBuf], id: &str) -> Result<String, String> {
     let mut best: Option<(f64, String)> = None;
-    let folders = roots.iter().flat_map(|r| subfolders(r)).flat_map(|a| subfolders(&a));
-    for file in folders.flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten()) {
-        let path = file.path();
-        if path.extension().is_none_or(|e| e != "json") || file.metadata().map_or(true, |m| m.len() > MAX_SESSION_FILE) {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+    for text in app_texts(roots) {
         if !text.contains(id) {
             continue;
         }

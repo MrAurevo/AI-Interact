@@ -13,7 +13,7 @@ pub const MAX_DIRS: usize = 5;
 pub const MAX_AGENTS: usize = 40;
 const MAX_ID: usize = 40;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Mate {
     pub name: String,
@@ -22,7 +22,7 @@ pub struct Mate {
     /// The agents it already has, as they are described in the user's files: it gives them work itself.
     pub agents: Vec<Helper>,
 }
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Helper {
     pub name: String,
@@ -57,6 +57,24 @@ pub struct Made {
     pub created_ms: i64,
     /// Its documents were seen once: it is no longer waiting to be started, and it does not come back when they are deleted.
     pub found: bool,
+    /// It was found in the files of a finished mission: its team is the one of that mission, and what its documents say wins.
+    pub inherited: bool,
+    /// The missions these files were about before it: what names them there is not another coordination.
+    pub past: Vec<String>,
+    /// Another mission goes on in its files: this one is over, with what it had then.
+    pub over: Option<Over>,
+    /// For the page only: the mission whose place it took.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
+}
+
+/// The tasks a mission had when it ended (`own::before`), and how many of them were done.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Over {
+    pub tasks: Vec<u32>,
+    pub done: usize,
+    pub total: usize,
 }
 impl Made {
     /// It is followed in the user's own files and folders; otherwise in the documents of this app.
@@ -71,6 +89,8 @@ pub struct Store {
     pub list: Vec<Made>,
     /// The last number given for each project: never given twice, even when the coordination was taken off the list.
     pub numbers: BTreeMap<String, u32>,
+    /// What comes after the missions that are finished.
+    pub follow: super::next::Follow,
 }
 
 /// `atlas` and `4` for `atlas-004`.

@@ -8,10 +8,12 @@ import { baseName, fileName } from './start.js';
 import { alertsOf } from './alerts-model.js';
 import { foldersOf } from './crew.js';
 
-export const STATES = ['ready', 'decision', 'blocked', 'changes', 'doing', 'accepted', 'review', 'delivered', 'assigned', 'waiting', 'unknown', 'validated', 'closed', 'cancelled'];
+export const STATES = ['ready', 'next', 'decision', 'blocked', 'changes', 'doing', 'accepted', 'review', 'delivered', 'assigned', 'waiting', 'unknown', 'validated', 'closed', 'cancelled'];
 export const FILTERS = ['open', 'decision', 'reports', 'check', 'blocked', 'closed', 'all'];
 export const LEVELS = ['simple', 'standard', 'advanced'];
 const CLOSED = new Set(['closed', 'cancelled']);
+/** What the owner said of a mission that is finished: nothing yet, wait for the next one with the same team, or file it. */
+const CHOICES = new Set(['ask', 'wait', 'close']);
 const FINISHED = new Set(['validated', 'closed', 'cancelled']);
 const HANDED = new Set(['delivered', 'review', 'validated', 'closed']);
 const OF_STATUS = { in_progress: 'doing', blocked: 'blocked', waiting_review: 'review', waiting_approval: 'decision', ready: 'assigned', planned: 'waiting', completed: 'closed', cancelled: 'cancelled' };
@@ -45,7 +47,7 @@ function ofFolder(f, snap) {
   const p = (snap?.config?.projects ?? []).find((x) => x.id === f.project) ?? null;
   return {
     key: `f:${f.key}`, docs: f.key, id: f.id, project: p?.id ?? null, private: !!p?.private, projectName: p ? p.label : f.projectName ?? null, title: f.title, level: f.level, state: f.state, updatedMs: f.updatedMs ?? null,
-    members: f.members ?? [], lots: f.lots ?? [], progress: f.progress ?? null, toClose: !!f.toClose, toCheck: f.toCheck ?? 0, files: f.files ?? [], held: f.held ?? [], heldSure: f.heldSure !== false, folder: folderPath(f, snap), mission: null,
+    members: f.members ?? [], lots: f.lots ?? [], progress: f.progress ?? null, toClose: !!f.toClose, toCheck: f.toCheck ?? 0, files: f.files ?? [], held: f.held ?? [], heldSure: f.heldSure !== false, folder: folderPath(f, snap), mission: null, after: f.after || null,
     // Files of the owner's own are followed as they are, each with its full path.
     own: f.base === 'files', made: null,
   };
@@ -58,10 +60,13 @@ function ofMission(m, snap) {
   const at = Date.parse(val(m.updated) ?? '');
   const isAI = who && personOf(who, own) !== 'owner';
   const name = personOf(who, own) === 'claude' ? 'Claude' : personOf(who, own) === 'codex' ? 'Codex' : who;
+  const alone = isAI ? [{ key: fileName(name), name, role: null, lead: false, reviewer: false, state, from: 'mission', done: 0, total: 0, mission: null, report: null, resume: null, replaces: null, reportState: null, reportMs: null, rev: null, note: null }] : [];
+  // What one line does not say comes from the mission before: the level, and the team with its agents. Only the state of its owner is known.
+  const team = teamOf(m.members).map((x) => (x.key === alone[0]?.key ? { ...x, state, from: 'mission' } : x));
   return {
-    key: `m:${m.id}`, docs: null, id: m.id, project: p?.id ?? null, private: !!p?.private, projectName: p ? p.label : val(m.project), title: val(topicOf(m)), level: null, state, updatedMs: Number.isNaN(at) ? null : at,
-    members: isAI ? [{ key: fileName(name), name, role: null, lead: false, reviewer: false, state, from: 'mission', done: 0, total: 0, mission: null, report: null, resume: null, replaces: null, reportState: null, reportMs: null, rev: null, note: null }] : [],
-    lots: [], progress: null, toClose: false, toCheck: 0, files: [], folder: null, mission: m.id, own: false, made: null,
+    key: `m:${m.id}`, docs: null, id: m.id, project: p?.id ?? null, private: !!p?.private, projectName: p ? p.label : val(m.project), title: val(topicOf(m)), level: m.level || null, state, updatedMs: Number.isNaN(at) ? null : at,
+    members: team.length ? team : alone,
+    lots: [], progress: null, toClose: false, toCheck: 0, files: [], folder: null, mission: m.id, own: false, made: null, after: m.after || null,
   };
 }
 
@@ -79,29 +84,55 @@ export function hide(text, secrets) {
 }
 
 /** What an identifier given by the app says of a private project: `secret-004`, when it was made private later. */
-const told = (c) => { const base = c.private ? /^(.+)-\d{3,4}$/.exec(c.id ?? '')?.[1] : null; return base && (c.made || base === c.project) && !/^private(-\d+)?$/.test(base) ? base : null; };
+const told = (c) => { const base = c.private ? /^(.+)-\d{3,4}$/.exec(c.id ?? '')?.[1] : null; return base && (c.made || !c.project || base === c.project) && !/^private(-\d+)?$/.test(base) ? base : null; };
 export const idOf = (c) => (told(c) ? `[…]${c.id.slice(told(c).length)}` : c.id);
 /** Where the agents of the form are, when it is not in the project. */
 const placesIn = (d) => [...(Array.isArray(d?.agentDirs) ? d.agentDirs : []), ...foldersOf((Array.isArray(d?.agents) ? d.agents : []).filter((a) => typeof a?.from === 'string'))];
 /** A text of a card of a private project, without its name and its folders. */
 export const shielded = (c, text, label) => (c.private ? hide(text, [...(c.own ? c.files.map((f) => pathIn(c, f.name).replace(/[\\/][^\\/]*$/, '')) : []), ...(c.made?.dirs ?? []), ...placesIn(c.made?.draft), c.folder, c.made?.folder, c.made?.draft?.path, c.made?.draft?.name, c.made?.draft?.seen?.folder, label, told(c)]) : text);
 
+/** A team as the app keeps it, without what the documents say of each one's work. */
+const teamOf = (list) => (list ?? []).map((x) => ({ key: fileName(x.name), name: x.name, role: x.role || null, lead: !!x.lead, reviewer: false, agents: (x.agents ?? []).map((a) => ({ name: a.name, about: a.about ?? '', state: 'none', done: 0, total: 0 })), state: 'waiting', from: 'app', done: 0, total: 0, mission: null, report: null, resume: null, replaces: null, reportState: null, reportMs: null, rev: null, note: null }));
+
 /** A coordination created here whose documents are not written yet: everything is known from the form. */
 function ofMade(m, snap) {
   const p = (snap?.config?.projects ?? []).find((x) => x.id === m.project) ?? null;
   return {
-    key: `c:${m.key}`, docs: null, id: m.id, project: p?.id ?? null, private: p ? !!p.private : !!m.private, projectName: p ? p.label : baseName(m.folder) || null, title: m.title || null, level: m.level || null, state: 'ready', updatedMs: m.createdMs || null,
-    members: (m.members ?? []).map((x) => ({ key: fileName(x.name), name: x.name, role: x.role || null, lead: !!x.lead, reviewer: false, agents: (x.agents ?? []).map((a) => ({ name: a.name, about: a.about ?? '', state: 'none', done: 0, total: 0 })), state: 'waiting', from: 'app', done: 0, total: 0, mission: null, report: null, resume: null, replaces: null, reportState: null, reportMs: null, rev: null, note: null })),
-    lots: [], progress: null, toClose: false, toCheck: 0, files: [], folder: null, mission: null, own: false, made: m,
+    key: `c:${m.key}`, docs: null, id: m.id, project: p?.id ?? null, private: p ? !!p.private : !!m.private, projectName: p ? p.label : baseName(m.folder) || null, title: m.title || null, level: m.level || null, state: hasForm(m) ? 'ready' : 'waiting', updatedMs: m.createdMs || null,
+    members: teamOf(m.members),
+    lots: [], progress: null, toClose: false, toCheck: 0, files: [], folder: null, mission: null, own: false, made: m, after: m.after || null,
   };
 }
+/** A mission that waits for the next one and whose documents were tidied or deleted: the app kept what its card needs. */
+function ofKept(s, snap) {
+  const p = (snap?.config?.projects ?? []).find((x) => x.id === s.project) ?? null, hidden = p ? !!p.private : !!s.private;
+  return {
+    key: s.key, docs: null, id: s.id, project: p?.id ?? null, private: hidden, projectName: p ? p.label : null, title: hidden ? null : s.title || null, level: s.level || null, state: 'closed', updatedMs: s.sinceMs || null,
+    members: teamOf(s.members), lots: [], progress: null, toClose: false, toCheck: 0, files: [], folder: null, mission: null, own: false, made: null, after: null,
+  };
+}
+/** The card of a finished mission the owner was asked about. `said`: what its documents tell, which the choice does not change. */
+function settle(c, s) {
+  // Cancelled is not finished: nothing follows it.
+  if (!s || !CHOICES.has(s.choice) || c.state === 'cancelled') return c;
+  const over = { settled: s.choice, next: s.next || '', said: { state: c.state, members: c.members, progress: c.progress, toCheck: c.toCheck } };
+  if (s.choice !== 'wait') return { ...c, ...over, state: FINISHED.has(c.state) ? c.state : 'delivered' };
+  return { ...c, ...over, state: 'next', members: teamOf(s.members?.length ? s.members : c.members), level: c.level ?? (s.level || null), progress: null, toCheck: 0 };
+}
+/** The card as its documents tell it, whatever the owner chose: what is left to close, its tasks, its history. */
+export const asSaid = (c) => (c.said ? { ...c, ...c.said, closed: CLOSED.has(c.said.state) } : c);
+/** The mission that took the place of this one. */
+export const heirOf = (c, cards) => cards.find((x) => x.after && x.key !== c.key && norm(x.after) === norm(c.id) && x.project === c.project) ?? null;
+
 /** The card a coordination created here turned into, once its documents were found. */
 const isOf = (c, m) => c.docs === m.key || (norm(c.id) === norm(m.id) && (!c.project || !m.project || c.project === m.project));
 
-const waits = (c) => !CLOSED.has(c.state) && (c.state === 'decision' || c.members.some((m) => m.state === 'decision') || c.lots.some((l) => l.state === 'decision'));
-const stuck = (c) => !CLOSED.has(c.state) && (c.state === 'blocked' || c.members.some((m) => m.state === 'blocked') || c.lots.some((l) => l.state === 'blocked'));
-const odd = (c) => !CLOSED.has(c.state) && (c.toClose || c.state === 'unknown');
-const RANK = (c) => (waits(c) ? 0 : c.state === 'ready' ? 1 : stuck(c) ? 2 : CLOSED.has(c.state) ? 5 : c.state === 'waiting' ? 4 : 3);
+const waits = (c) => !c.settled && !CLOSED.has(c.state) && (c.state === 'decision' || c.members.some((m) => m.state === 'decision') || c.lots.some((l) => l.state === 'decision'));
+const stuck = (c) => !c.settled && !CLOSED.has(c.state) && (c.state === 'blocked' || c.members.some((m) => m.state === 'blocked') || c.lots.some((l) => l.state === 'blocked'));
+const odd = (c) => !c.settled && !CLOSED.has(c.state) && (c.toClose || c.state === 'unknown');
+/** A mission that is finished stays open until the owner said what comes next. */
+const closed = (c) => (c.settled ? c.settled === 'close' : CLOSED.has(c.state));
+const RANK = (c) => (waits(c) ? 0 : c.state === 'ready' || c.settled === 'ask' ? 1 : stuck(c) ? 2 : closed(c) ? 5 : c.state === 'waiting' ? 4 : 3);
 
 /** Every card, what waits for the owner first, then the newest. A mission that has its own folder is shown once, from there. */
 export function cardsOf(snap) {
@@ -112,13 +143,17 @@ export function cardsOf(snap) {
   for (const m of snap?.made ?? []) {
     const c = all.find((x) => x.docs === m.key) ?? all.find((x) => !x.made && isOf(x, m));
     // A private project that left the settings stays private.
-    if (c) Object.assign(c, { made: m, level: c.level ?? (m.level || null), title: c.title ?? (m.title || null), private: c.private || (!c.project && !!m.private) });
+    if (c) Object.assign(c, { made: m, state: c.state === 'ready' && !hasForm(m) ? 'waiting' : c.state, level: c.level ?? (m.level || null), title: c.title ?? (m.title || null), after: c.after ?? (m.after || null), private: c.private || (!c.project && !!m.private) });
     // Started, then its documents were deleted: it is over, not "ready" again.
     else if (!m.found) all.push(ofMade(m, snap));
   }
+  const settled = new Map((snap?.settled ?? []).map((s) => [s.key, s]));
+  for (const s of settled.values()) if (s.choice === 'wait' && !all.some((c) => c.key === s.key)) all.push(ofKept(s, snap));
   // A report the owner said they looked at is no longer counted. Without alerts in the snapshot, the documents alone tell.
   const toCheck = (c) => (snap?.alerts && c.docs ? alertsOf(c, snap).filter((a) => a.kind === 'report' && !a.seen).length : c.toCheck);
-  return all.map((c) => ({ ...c, toCheck: toCheck(c) })).map((c) => ({ ...c, waits: waits(c), stuck: stuck(c), odd: odd(c), closed: CLOSED.has(c.state) }))
+  // One file may hold them all: the next mission then has the key of the last one, and what was said of that one is not about it.
+  const saidOf = (c) => { const s = settled.get(c.key); return s?.id && c.id && norm(s.id) !== norm(c.id) ? undefined : s; };
+  return all.map((c) => settle({ ...c, toCheck: toCheck(c) }, saidOf(c))).map((c) => ({ ...c, waits: waits(c), stuck: stuck(c), odd: odd(c), closed: closed(c) }))
     .sort((a, b) => RANK(a) - RANK(b) || (b.updatedMs ?? 0) - (a.updatedMs ?? 0) || String(a.id).localeCompare(String(b.id), 'en', { numeric: true }));
 }
 
@@ -140,8 +175,11 @@ export function aisOf(cards) {
   return [...out].sort((a, b) => a[1].localeCompare(b[1]));
 }
 
+/** A tile the app made by itself, for a mission that follows another one in the same file, has no form: there is no starting message to
+ *  write from it, nor anything to edit. */
+export const hasForm = (made) => !!made && !made.inherited && !!made.draft && typeof made.draft === 'object';
 /** The message for the lead is still to be given: no document says that it was. */
-export const isDue = (card) => !!card.made && !card.closed && (card.state === 'ready' || (card.made.createdMs ?? 0) > (card.updatedMs ?? 0));
+export const isDue = (card) => hasForm(card.made) && !card.closed && !card.settled && (card.state === 'ready' || (card.made.createdMs ?? 0) > (card.updatedMs ?? 0));
 
 const has = (card, name) => !!name && card.files.some((f) => f.name === name);
 /** The files of the owner that are for this mission: the ones chosen one by one, and in a whole folder those that name it (`about`). */
@@ -160,16 +198,17 @@ export const pathIn = (card, name) => (card.own && card.files.find((f) => f.name
 /** The short messages of a card: `{ kind, to, doc, text, now }`. `to` is null when it is up to the owner to choose who takes over.
  *  `lang`: the language of the app. `now`: the documents say this one is due; the others stay available. Closed missions only keep their result. */
 export function messagesOf(card, lang = 'en') {
-  if (!card.folder || card.state === 'ready') return [];
+  if (!card.folder || card.state === 'ready' || card.state === 'next') return [];
   const out = [], S = frameOf(lang).SHORT, common = commonDocs(card);
   const add = (kind, to, doc, now, text = S[kind]) => { if (has(card, doc)) out.push({ kind, to, doc, now, text: `${text}\n${pathIn(card, doc)}` }); };
   // A document several AIs share: the message says who is meant, and for which mission when the file may hold others.
   const id = card.own ? card.id : '', share = (kind, to, who, now, text) => { if (common.length) out.push({ kind, to, doc: common[0], now, who, text: [text, ...commonPaths(card)].join('\n') }); };
   const lead = card.members.find((m) => m.lead)?.name ?? null;
-  const ended = card.closed || card.state === 'validated';
+  // Closed in its documents, while the owner has not said yet what comes next: the same message as once it is filed.
+  const over = card.closed || card.state === 'closed', ended = over || card.state === 'validated';
   if (ended && card.state !== 'cancelled' && card.own) share('validated', lead, null, true, S.validated);
   else if (ended && card.state !== 'cancelled') add('validated', lead, has(card, 'BILAN.md') ? 'BILAN.md' : 'MISSION.md', true);
-  if (card.closed) return out;
+  if (over) return out;
   for (const m of card.members) {
     const finished = FINISHED.has(m.state), reported = m.reportState;
     if (!m.lead && m.report) {
@@ -212,7 +251,7 @@ export function historyOf(card, now = Date.now(), events = []) {
 /** The documents an AI without access to the disk needs: its mission, its takeover when there is one, and the common rules. */
 export const outsideDocs = (card, member) => (card.own ? commonDocs(card) : [member.resume, member.mission, 'REGLES.md', 'MISSION.md', 'TASKS.md'].filter((n, i, all) => has(card, n) && all.indexOf(n) === i));
 /** The AIs that text can be prepared for: the ones that have instructions, in their own document or in the common one. */
-export const outsideFor = (card) => (card.state === 'ready' || card.closed ? [] : card.members.filter((m) => outsideDocs(card, m).some((n) => n === m.mission || n === m.resume) || (!m.lead && commonDocs(card).length > 0)));
+export const outsideFor = (card) => (card.state === 'ready' || card.settled || card.closed ? [] : card.members.filter((m) => outsideDocs(card, m).some((n) => n === m.mission || n === m.resume) || (!m.lead && commonDocs(card).length > 0)));
 /** One text with those documents in full. `docs`: `[{ name, text }]`. `part`: the common document the AI writes in, when it has no report. */
 export function outsideText(member, docs, lang = 'en', part = null) {
   const F = frameOf(lang).OUTSIDE;

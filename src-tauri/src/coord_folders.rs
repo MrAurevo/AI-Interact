@@ -42,6 +42,9 @@ pub struct FolderDto {
     pub base: &'static str,
     pub sub: String,
     pub files: Vec<FileDto>,
+    /// The mission whose place this one took; only said in a snapshot (`coord_next.rs`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
     #[serde(flatten)]
     pub info: Coordination,
 }
@@ -58,6 +61,9 @@ pub struct PlaceDto {
     pub exposed: Option<bool>,
     /// There were more folders than are read.
     pub more: bool,
+    /// Something there could not be read, and never was: it may hold a mission nobody knows of yet.
+    #[serde(skip)]
+    pub unread: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -97,6 +103,8 @@ pub(super) struct Known {
     pub files: Vec<FileDto>,
     /// The documents said less than before: looked at once more before it is believed (a file being rewritten).
     waited: bool,
+    /// One of its documents could not be read, and there is no earlier reading.
+    blind: bool,
 }
 
 impl Known {
@@ -114,6 +122,15 @@ pub(super) struct Folders {
     pub places: Vec<PlaceDto>,
     pub spots: Spots,
     pub own: HashMap<String, super::made::OwnKnown>,
+    /// The missions found in the files of one that waits for them.
+    pub begun: Vec<super::next::Begun>,
+}
+
+impl Folders {
+    pub(super) fn forget_dates(&mut self) {
+        self.known.values_mut().for_each(|k| k.sig.clear());
+        self.exposed.clear();
+    }
 }
 
 /// The expected files and the folders of `dir`. On Windows the sizes and dates come with the listing: no file is opened.
@@ -144,7 +161,7 @@ pub(super) fn listing(dir: &Path) -> Option<(Sig, Vec<PathBuf>, bool)> {
 
 /// A number that changes when a form says something else of its team.
 fn print_of(made: &[Made]) -> u64 {
-    made.iter().fold(0, |h, m| m.members.iter().fold(hash_of(h, m.id.as_bytes()), |h, x| x.agents.iter().fold(hash_of(h, format!("\0{}\0{}", x.name, x.lead).as_bytes()), |h, a| hash_of(h, format!("\x01{}\x01{}", a.name, a.about).as_bytes()))))
+    made.iter().fold(0, |h, m| m.members.iter().fold(hash_of(h, format!("{}\0{}\0{}", m.id, m.inherited, m.project.as_deref().unwrap_or("")).as_bytes()), |h, x| x.agents.iter().fold(hash_of(h, format!("\0{}\0{}", x.name, x.lead).as_bytes()), |h, a| hash_of(h, format!("\x01{}\x01{}", a.name, a.about).as_bytes()))))
 }
 
 pub(super) fn plain_dir(p: &Path) -> bool {
@@ -192,7 +209,7 @@ impl Folders {
                 return;
             }
             let id = project.map(|p| p.id.clone());
-            let mut place = PlaceDto { project: id.clone(), state: "ok", exposed: None, more: false };
+            let mut place = PlaceDto { project: id.clone(), state: "ok", exposed: None, more: false, unread: false };
             let base = match at {
                 Ok(b) => b,
                 Err(e) => {
@@ -214,6 +231,7 @@ impl Folders {
             }
             let Some((files, dirs, more)) = listing(&top).filter(|_| !hits_denied(&top, &c.denied)) else {
                 place.state = "refused";
+                place.unread = !hits_denied(&top, &c.denied);
                 places.push(place);
                 continue;
             };
@@ -231,22 +249,24 @@ impl Folders {
                 beat();
             }
             for d in dirs.into_iter().take(MAX_FOLDERS).filter(|d| !hits_denied(d, &c.denied)) {
-                if let Some((f, _, _)) = listing(&d) {
-                    todo.push((d, f));
+                match listing(&d) {
+                    Some((f, _, _)) => todo.push((d, f)),
+                    None => place.unread = true,
                 }
             }
             for (dir, sig) in todo {
                 if sig.is_empty() {
                     continue;
                 }
-                let known = look(&dir, sig, before.get(&dir), s, pr, made, now);
+                let known = look(&dir, sig, before.get(&dir), s, pr, made, id.as_deref(), now);
+                place.unread |= known.blind;
                 let sub = dir.strip_prefix(&base).unwrap_or(Path::new("")).to_string_lossy().into_owned();
                 for info in &known.parsed {
                     let key = format!("{:016x}", hash_of(0, format!("{}\0{}\0{}", id.as_deref().unwrap_or(""), sub.to_lowercase(), info.id).as_bytes()));
                     // A mission kept in the root belongs to the project it names, or else to the only one its identifier points to.
                     let owner = id.clone().or_else(|| project_of(&s.projects, &info.id, info.project_name.as_deref()).map(|p| p.id.clone()));
                     spots.insert(key.clone(), Spot { base: base.clone(), dir: dir.clone(), id: info.id.clone(), project: id.is_some(), own: None });
-                    list.push(FolderDto { key, project: owner, base: if id.is_some() { "project" } else { "coordination" }, sub: sub.clone(), files: known.files.clone(), info: info.clone() });
+                    list.push(FolderDto { key, project: owner, base: if id.is_some() { "project" } else { "coordination" }, sub: sub.clone(), files: known.files.clone(), after: None, info: info.clone() });
                 }
                 self.known.insert(dir, known);
             }
@@ -257,12 +277,14 @@ impl Folders {
     }
 }
 
-pub(super) fn look(dir: &Path, sig: Sig, old: Option<&Known>, s: &Settings, pr: &Privacy, made: &[Made], now: i64) -> Known {
+/// `project`: the one these documents are in. Those of the root belong to the one they name.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn look(dir: &Path, sig: Sig, old: Option<&Known>, s: &Settings, pr: &Privacy, made: &[Made], project: Option<&str>, now: i64) -> Known {
     let crew = print_of(made);
     let keep = |o: &Known| (o.parsed.clone(), o.files.clone());
     if let Some(o) = old.filter(|o| o.sig == sig && o.crew == crew) {
         let (parsed, files) = keep(o);
-        return Known { sig, crew, parsed, files, waited: o.waited };
+        return Known { sig, crew, parsed, files, waited: o.waited, blind: o.blind };
     }
     let mut left = MAX_FOLDER_READ;
     let mut docs: Vec<(String, String)> = Vec::new();
@@ -294,15 +316,27 @@ pub(super) fn look(dir: &Path, sig: Sig, old: Option<&Known>, s: &Settings, pr: 
         })
         .collect();
     let names: Vec<String> = sig.iter().map(|f| f.0.clone()).collect();
-    let parsed = folder::parse_with(&docs, &names, made, &s.owner_name, pr, now);
+    let mut parsed = folder::parse_with(&docs, &names, made, &s.owner_name, pr, now);
+    // The team of a mission of another project, which has the same identifier, is not the one of this one.
+    let other = |m: &Made| {
+        let home = super::next::home_of(m, s);
+        parsed.iter().filter(|c| !c.id.is_empty() && c.id.eq_ignore_ascii_case(&m.id)).any(|c| {
+            let owner = project.or_else(|| project_of(&s.projects, &c.id, c.project_name.as_deref()).map(|p| p.id.as_str()));
+            home.is_some() && owner.is_some() && home.as_deref() != owner
+        })
+    };
+    let ours: Vec<Made> = made.iter().filter(|m| !other(m)).cloned().collect();
+    if ours.len() < made.len() {
+        parsed = folder::parse_with(&docs, &names, &ours, &s.owner_name, pr, now);
+    }
     if let Some(o) = old {
         let less = o.parsed.iter().any(|p| !p.id.is_empty() && !parsed.iter().any(|n| n.id == p.id && (n.lots.len() >= p.lots.len() || !n.lots.is_empty())));
         if again || (less && !o.waited) {
             // The last good reading stays, and the next round looks again.
-            return Known { sig: Vec::new(), crew, parsed: o.parsed.clone(), files, waited: less };
+            return Known { sig: Vec::new(), crew, parsed: o.parsed.clone(), files, waited: less, blind: o.blind };
         }
     }
-    Known { sig: if again { Vec::new() } else { sig }, crew, parsed, files, waited: false }
+    Known { sig: if again { Vec::new() } else { sig }, crew, parsed, files, waited: false, blind: again }
 }
 
 impl Coord {

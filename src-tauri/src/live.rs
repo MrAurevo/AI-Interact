@@ -841,17 +841,46 @@ impl Live {
     /// Re-reads `settings.json`, applies the code roots when they changed (`CodeSet::replace`) and emits
     /// `mem://settings`. Returns the notices of the roots dropped by `normalize_roots`.
     pub fn reload_settings(&self) -> Vec<String> {
-        let settings = {
+        {
             let mut core = self.lock();
-            let s = SettingsDto::load(&core.paths.data);
-            core.settings = s.clone();
-            s
+            core.settings = SettingsDto::load(&core.paths.data);
+        }
+        self.apply_settings(false)
+    }
+
+    /// What the app reads when it starts, read again while it runs: the settings, the code folders, the memories, then the faces and the
+    /// tools are told again. No file is changed, and what cannot be read leaves what is known in place. Blocking: call off the UI thread.
+    pub fn reload_from_disk(&self) {
+        {
+            let mut core = self.lock();
+            match SettingsDto::read_again(&core.paths.data) {
+                Some(s) => core.settings = s,
+                None => log("settings not read again: those in use stay"),
+            }
+            *core.folders.get_mut().unwrap_or_else(|p| p.into_inner()) = FolderCache::default();
+        }
+        self.local_scan.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        self.apply_settings(true);
+        let kept = self.files_changed(&BTreeSet::new(), true);
+        // As at the start, a memory never seen is shown as it is; one that is known keeps its last good text.
+        let unseen: Vec<PathBuf> = {
+            let core = self.lock();
+            kept.into_iter().filter(|p| core.cache.get(&p.to_string_lossy()).is_none()).collect()
         };
+        self.force_files(&unseen);
+        self.emit_graph();
+        self.refresh_faces();
+        crate::tools::publish(self);
+    }
+
+    /// Puts the settings in use to work. `again`: the code folders are scanned even when they are the same.
+    fn apply_settings(&self, again: bool) -> Vec<String> {
+        let settings = self.lock().settings.clone();
         let (roots, notices) = normalize_roots(&settings.code_roots);
         for n in &notices {
             log(n);
         }
-        if roots != self.code.roots() {
+        if again || roots != self.code.roots() {
             self.code.replace(roots);
         }
         self.ctx.set_policy(settings.limit_policy());
@@ -1921,6 +1950,63 @@ pub(crate) mod tests {
         let got = rec.settings.lock().unwrap();
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].shortcut, "Ctrl+Alt+E");
+    }
+
+    #[test]
+    fn a_reload_reads_everything_again_and_writes_nothing() {
+        let (tmp, paths) = setup();
+        let (dir, data, root) = (paths.projects.join("C--Projects").join("memory"), paths.data.clone(), tmp.path().join("code"));
+        std::fs::create_dir_all(&root).unwrap();
+        for n in ["alpha.md", "beta.md", "half.md"] {
+            std::fs::write(dir.join(n), MEM).unwrap();
+        }
+        let (live, rec) = new_live(paths);
+        let files = || {
+            let mut v: Vec<_> = std::fs::read_dir(&data).unwrap().flatten().filter(|f| f.path().is_file()).map(|f| (f.file_name(), std::fs::read(f.path()).unwrap())).collect();
+            v.sort();
+            v
+        };
+        let settings = SettingsDto { shortcut: "Ctrl+Alt+R".into(), code_roots: vec![root.to_string_lossy().into_owned()], ..SettingsDto::default() };
+        settings.save(&data).unwrap();
+        // The watcher is not running here: the reload alone sees all this.
+        std::fs::write(dir.join("alpha.md"), MEM2).unwrap();
+        std::fs::remove_file(dir.join("beta.md")).unwrap();
+        std::fs::write(dir.join("gamma.md"), MEM).unwrap();
+        std::fs::write(dir.join("half.md"), "---\nname: half").unwrap();
+        std::fs::write(dir.join("fresh.md"), "---\nname: fresh").unwrap();
+        live.reload_from_disk();
+        let about = |n: &str| live.lock().cache.get(&dir.join(n).to_string_lossy()).map(|m| m.mem.description.clone());
+        assert_eq!((about("alpha.md").as_deref(), about("beta.md"), about("gamma.md").as_deref()), (Some("d2"), None, Some("d")));
+        assert_eq!(about("half.md").as_deref(), Some("d"), "being written: its last good text stays");
+        assert!(about("fresh.md").is_some(), "never seen: shown as it is, as at the start");
+        assert_eq!((live.lock().settings.shortcut.as_str(), live.code.roots()), ("Ctrl+Alt+R", vec![root.clone()]));
+        assert_eq!(rec.settings.lock().unwrap().last().unwrap().shortcut, "Ctrl+Alt+R");
+        assert!(!rec.graphs.lock().unwrap().is_empty() && !rec.faces.lock().unwrap().is_empty());
+        // Nothing moved since: no file changes, no event, and the folders are still followed once each.
+        let (before, events) = (files(), live.lock().journal.events().len());
+        live.reload_from_disk();
+        assert_eq!((files(), live.lock().journal.events().len(), live.code.roots()), (before, events, vec![root]));
+    }
+
+    #[test]
+    fn a_reload_leaves_broken_settings_alone_and_takes_them_once_repaired() {
+        let (_tmp, paths) = setup();
+        let data = paths.data.clone();
+        SettingsDto { shortcut: "Ctrl+Alt+R".into(), ..SettingsDto::default() }.save(&data).unwrap();
+        let (live, _) = new_live(paths);
+        let file = data.join("settings.json");
+        let aside = || std::fs::read_dir(&data).unwrap().flatten().filter(|f| f.file_name().to_string_lossy().starts_with("settings.json.invalid-")).map(|f| std::fs::read_to_string(f.path()).unwrap()).collect::<Vec<_>>();
+        std::fs::write(&file, "{ broken").unwrap();
+        live.reload_from_disk();
+        assert_eq!(live.lock().settings.shortcut, "Ctrl+Alt+R");
+        assert_eq!((std::fs::read_to_string(&file).unwrap().as_str(), aside().len()), ("{ broken", 0));
+        std::fs::write(&file, r#"{"shortcut":"Ctrl+Alt+Z"}"#).unwrap();
+        live.reload_from_disk();
+        assert_eq!(live.lock().settings.shortcut, "Ctrl+Alt+Z");
+        // A change made in the app while the file is broken: the broken text is kept beside.
+        std::fs::write(&file, "{ broken").unwrap();
+        crate::commands::update_settings(&live, |s| s.shortcut = "Ctrl+Alt+Y".into()).unwrap();
+        assert_eq!((SettingsDto::load(&data).shortcut.as_str(), aside()), ("Ctrl+Alt+Y", vec!["{ broken".to_string()]));
     }
 
     #[test]

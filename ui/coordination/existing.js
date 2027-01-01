@@ -3,7 +3,7 @@
 // Nothing is taken over by itself: the owner chooses, and no file is changed here. The files an owner already works with may have any
 // name: they say which ones, and nobody asks them to rename or to split anything.
 import { NONE, chosenOf, isAi, keyOf, leadOf, ownerOf, pickAgents } from './crew.js';
-import { KNOWN_AIS, baseName, cleanPath, dirsOf, join, member } from './start.js';
+import { KNOWN_AIS, baseName, cleanPath, dirsOf, isGoing, join, leadAi, member, pickTalk } from './start.js';
 
 const FOLDER = 'ai-coordination';
 export const MAX_FILES = 20;
@@ -84,10 +84,18 @@ function teamOf(draft) {
   for (const n of USUAL) if (!team.length || (team.length < 2 && !some(team[0]) && !isAi(team[0], n))) team.push(row(n));
   return { team, lead: team[Math.max(0, crew.ais.findIndex((a) => a.lead))].id };
 }
+/** The conversation picked by hand in which the orchestrator goes on, or null. */
+const pickedTalk = (draft) => (draft.talk?.ai && draft.talk.ai === leadAi(draft) ? draft.talk : null);
+/** `{ team, lead }` filled from what was found: the AI of a conversation picked by hand stays the orchestrator, with its row. */
+function withTalk(draft, { team, lead }, talk) {
+  const filled = { ...draft, team: [...team], lead };
+  if (talk) pickTalk(filled, talk);
+  return { team: filled.team, lead: filled.lead };
+}
 /** What was found fills the team by itself, as long as the owner did not change it. A mission that goes on keeps its own. */
 export function propose(draft) {
   if (draft.mine || draft.edit || draft.reuse?.kind === 'mission') return;
-  const next = teamOf(draft), as = ({ team, lead }) => JSON.stringify(team.map((m) => [m.name, m.role, m.id === lead]));
+  const next = withTalk(draft, teamOf(draft), pickedTalk(draft)), as = ({ team, lead }) => JSON.stringify(team.map((m) => [m.name, m.role, m.id === lead]));
   if (as(next) !== as(draft)) Object.assign(draft, next);
 }
 /** What the app found, or found again with the files the owner added. */
@@ -117,6 +125,7 @@ function restore(draft) {
 
 /** The owner chose: the team and the level of the mission fill the form, which stays free to change. */
 export function choose(draft, choice) {
+  const talk = pickedTalk(draft);
   restore(draft);
   const other = draft.reuse?.kind !== choice?.kind;
   draft.reuse = choice;
@@ -125,7 +134,7 @@ export function choose(draft, choice) {
   // Files of their own: nothing else is created, unless the owner wants it.
   if (other) draft.only = choice?.kind === 'files';
   const m = choice?.mission;
-  if (!m) { propose(draft); return; }
+  if (!m) { Object.assign(draft, withTalk(draft, draft, talk)); propose(draft); return; }
   const old = { team: draft.team, lead: draft.lead, level: draft.level };
   if (m.members.length) {
     // Its documents may name the agents one by one ("dev", "tester"): they stay under their AI.
@@ -139,8 +148,18 @@ export function choose(draft, choice) {
     // A mission with one name: another one of the form stays beside it, unless its agents do the work.
     if (team.length < 2 && !chosenOf(draft, leadOf(draft)).length) team.push(...old.team.filter((x) => low(x.name) !== low(team[0].name)).slice(0, 1));
   }
+  Object.assign(draft, withTalk(draft, draft, talk));
   if (m.level) draft.level = m.level;
   draft.before = { ...old, taken: { team: [...draft.team], lead: draft.lead, level: draft.level } };
+}
+
+/** When a project goes on, its files are chosen without asking: the latest open mission, else the follow-up documents that are there,
+ *  else new ones. Called once the folder was looked at; a choice already made stays. */
+export function preselect(draft) {
+  if (!isGoing(draft) || !draft.seen || draft.reuse) return;
+  const kind = draft.seen.missions.length ? 'mission' : filesToTick(draft.seen).some((f) => f.kind === 'docs') ? 'files' : 'fresh';
+  // The app gives the missions latest first.
+  choose(draft, choicesOf(draft.seen).find((c) => c.kind === kind));
 }
 
 /** The settings that follow what was found: `{ root, projects: [{ label, path }] }`, only what is not set yet. */

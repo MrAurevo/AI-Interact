@@ -41,8 +41,12 @@ pub mod folders;
 pub mod look;
 #[path = "coord_made.rs"]
 pub mod made;
+#[path = "coord_next.rs"]
+pub mod next;
 #[path = "coord_papers.rs"]
 pub mod papers;
+#[path = "coord_talks.rs"]
+pub mod talks;
 use folders::{FolderDto, Folders, PlaceDto, Spots};
 
 /// The documents read, in the folder of the coordination root (never anything else is opened there).
@@ -159,6 +163,8 @@ pub struct Snapshot {
     pub config: Settings,
     /// The coordinations created here, with what their prompt is made of. They are there even while the view is off.
     pub made: Vec<Made>,
+    /// The missions that are finished, with what their owner chose: wait for the next one, file it, or nothing yet.
+    pub settled: Vec<next::Settled>,
     #[serde(flatten)]
     body: Body,
 }
@@ -223,26 +229,35 @@ fn is_private_id(id: &str) -> bool {
     id.strip_prefix("private").is_some_and(|n| n.is_empty() || n.strip_prefix('-').is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())))
 }
 
+/// A file of this app: nothing when it is missing, an error when it is a link, too big, or cannot be read.
+fn read_json<T: serde::de::DeserializeOwned>(path: &Path, max: u64) -> Result<Option<T>, ()> {
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Ok(m) if m.is_file() && !is_link(&m) && m.len() <= max => {}
+        _ => return Err(()),
+    }
+    let text = fs::read_to_string(path).map_err(|_| ())?;
+    serde_json::from_str(text.trim_start_matches('\u{feff}')).map(Some).map_err(|_| ())
+}
+
 /// The settings file: missing = defaults (off); unreadable or invalid = `None` (left alone, reported).
 fn load_settings(path: &Path) -> Option<Settings> {
-    match fs::symlink_metadata(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Settings::default()),
-        Err(_) => return None,
-        Ok(m) if is_link(&m) || !m.is_file() || m.len() > 256 << 10 => return None,
-        Ok(_) => {}
-    }
-    let text = fs::read_to_string(path).ok()?;
-    let s: Settings = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
-    Some(normalize(s))
+    read_json(path, 256 << 10).ok().map(|s| s.map_or_else(Settings::default, normalize))
 }
 
 /// Atomic like `SettingsDto::save`: a temporary file, then a rename.
 fn save_settings(path: &Path, s: &Settings) -> Result<(), String> {
     save_json(path, s)
 }
-fn save_json<T: Serialize>(path: &Path, s: &T) -> Result<(), String> {
+/// A file there that cannot be read (changed by hand, damaged) is kept aside, never written over.
+fn save_json<T: Serialize + serde::de::DeserializeOwned>(path: &Path, s: &T) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    if read_json::<T>(path, made::MAX_STORE).is_err() {
+        let aside = path.with_extension(format!("json.invalid-{}", now_ms()));
+        fs::rename(path, &aside).map_err(|e| e.to_string())?;
+        log(&format!("coordination: unreadable file set aside: {}", aside.display()));
     }
     let tmp = path.with_extension("json.tmp");
     let text = serde_json::to_string_pretty(s).map_err(|e| e.to_string())?;
@@ -278,11 +293,13 @@ fn apply_change(cur: &Settings, change: &Value) -> Option<Settings> {
     Some(normalize(s))
 }
 
-/// The journal of the alerts: missing, too big, a link or unreadable = a new one (it only remembers what was already told).
+/// The journal of the alerts; missing = a new one (it only remembers what was already told).
+fn read_journal(path: &Path) -> Result<Journal, ()> {
+    read_json::<Journal>(path, MAX_JOURNAL).map(|j| j.unwrap_or_default().bounded())
+}
+/// The same when the app starts: unreadable = a new one.
 fn load_journal(path: &Path) -> Journal {
-    let plain = fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && !is_link(&m) && m.len() <= MAX_JOURNAL);
-    let text = if plain { fs::read_to_string(path).unwrap_or_default() } else { String::new() };
-    serde_json::from_str::<Journal>(&text).unwrap_or_default().bounded()
+    read_journal(path).unwrap_or_default()
 }
 
 // ---------------------------------------------------------------- folder checks
@@ -636,6 +653,8 @@ struct St {
     problem: Option<&'static str>,
     open_until: i64,
     force_full: bool,
+    /// The documents are read again, even those whose size and date did not change.
+    reread: bool,
     last_full: i64,
     heartbeat: i64,
     body: Body,
@@ -700,6 +719,8 @@ impl Shared {
         }
     }
     fn snapshot(&self, st: &St, now: i64) -> Snapshot {
+        let mut body = st.body.clone();
+        self.say_after(&mut body);
         Snapshot {
             revision: st.revision,
             at_ms: now,
@@ -709,7 +730,8 @@ impl Shared {
             heartbeat_ms: st.heartbeat,
             config: st.settings.clone(),
             made: self.made_list(&st.settings),
-            body: st.body.clone(),
+            settled: self.settled_list(&st.settings),
+            body,
         }
     }
 }
@@ -768,6 +790,7 @@ impl Coord {
                 problem: invalid.then_some("settings_invalid"),
                 open_until: 0,
                 force_full: true,
+                reread: false,
                 last_full: 0,
                 heartbeat: 0,
                 body: Body::default(),
@@ -989,6 +1012,13 @@ impl Coord {
             sh.note_private(&cur); // told by the settings it was in, before a project leaves them
             sh.note_private(&next);
         }
+        self.take(next);
+        Ok(self.changed(false))
+    }
+
+    /// Works with these settings from now on. Called with `set_lock` held.
+    fn take(&self, next: Settings) {
+        let sh = &self.0;
         let now_on = next.enabled;
         {
             let mut st = sh.st();
@@ -1013,7 +1043,37 @@ impl Coord {
         } else {
             self.start();
         }
-        Ok(self.changed(false))
+    }
+
+    /// What is read when the app starts, read again: the settings, the tiles and the journal, then a full round. Nothing is written, and
+    /// what cannot be read leaves what is known in place. With the same settings the thread at work goes on: what it saw change since it
+    /// began is kept.
+    pub fn reload(&self) {
+        let sh = &self.0;
+        let _one = sh.set_lock.lock().unwrap_or_else(|p| p.into_inner());
+        if let Ok(s) = made::read(&sh.made_file()) {
+            *sh.made() = s;
+        }
+        let cur = sh.st().settings.clone();
+        sh.mark_private(&cur); // as in `apply`, in memory only
+        {
+            let mut j = sh.journal(); // held while the file is read: it is written under the same lock
+            if let Ok(new) = read_journal(&sh.journal_file()) {
+                *j = new;
+            }
+        }
+        match load_settings(&sh.file()) {
+            Some(s) => {
+                sh.mark_private(&s);
+                self.take(s);
+            }
+            None => {
+                log("coordination: settings not read again: those in use stay");
+                sh.st().invalid = true; // never written over: see `settings_now`
+            }
+        }
+        sh.st().reread = true;
+        self.changed(true);
     }
 }
 
@@ -1068,6 +1128,8 @@ struct Worker {
     lock_skipped: usize,
     projects: Vec<ProjectDto>,
     folders: Folders,
+    /// A mission that is finished, or one that follows it, was noticed: the page is told even when nothing else changed.
+    told: bool,
     changed_ok: bool,
     done_full: bool,
 }
@@ -1167,6 +1229,7 @@ impl Worker {
             lock_skipped: 0,
             projects: Vec::new(),
             folders: Folders::default(),
+            told: false,
             changed_ok: false,
             done_full: false,
         }
@@ -1237,12 +1300,37 @@ impl Worker {
         let (do_docs, do_git) = (do_docs || watch, do_git || watch && self.ann_since_git && now - self.last_git >= WATCH_EVERY_MS);
         let mut full = false;
         if do_docs || !self.done_full && open {
+            if std::mem::take(&mut sh.st().reread) {
+                self.docs.values_mut().for_each(|d| d.state = "waiting");
+                self.folders.look_again();
+                self.fp_cache.clear();
+                self.coarse.clear();
+            }
             self.read_docs(now, &settings, &checked, &privacy, do_git || force, &projects);
             let sh = self.sh.clone();
             let mut folders = std::mem::take(&mut self.folders);
-            let made = sh.made().list.clone();
-            folders.scan(now, &settings, &checked, &privacy, &projects, &made, open, &|| sh.gen.load(Ordering::SeqCst) != gen, &|| self.beat(gen));
-            folders.own(now, &settings, &checked, &privacy, &made, &|| self.beat(gen));
+            let stop = || sh.gen.load(Ordering::SeqCst) != gen;
+            let (made, rows) = { let m = sh.made(); (next::with_links(&m), m.follow.rows.clone()) };
+            folders.scan(now, &settings, &checked, &privacy, &projects, &made, open, &stop, &|| self.beat(gen));
+            // The list of the missions of the root, too, may never have been read.
+            let blind = self.docs.iter().any(|(n, d)| *n != "LOCKS.json" && d.text.is_none() && matches!(d.state, "waiting" | "unreadable"));
+            folders.places.iter_mut().filter(|p| p.project.is_none()).for_each(|p| p.unread |= blind);
+            folders.own(now, &settings, &checked, &privacy, &made, &rows, &|| self.beat(gen));
+            let begun = std::mem::take(&mut folders.begun);
+            let taken = if begun.is_empty() { Some(false) } else { sh.take_over(begun, &settings, &stop) };
+            if taken == Some(true) {
+                let (made, rows) = { let m = sh.made(); (m.list.clone(), m.follow.rows.clone()) };
+                folders.own(now, &settings, &checked, &privacy, &made, &rows, &|| self.beat(gen));
+                self.told = true;
+            }
+            next::fill_all(&mut folders.list, &mut self.missions, &sh.made(), &settings, &privacy);
+            if taken.is_none() {
+                // The next mission is there and could not be noted: the wait is not over, and the next round looks again.
+                folders.look_again();
+            } else if sh.follow(&folders, &self.missions, &settings, &stop) {
+                next::fill_all(&mut folders.list, &mut self.missions, &sh.made(), &settings, &privacy);
+                self.told = true;
+            }
             self.folders = folders;
             self.last_docs = now;
             full = true;
@@ -1738,7 +1826,7 @@ impl Worker {
         let kept: HashSet<String> = self.sh.made().list.iter().map(|m| m.key.clone()).collect();
         st.body.folders.retain(|f| f.base != "files" || kept.contains(&f.key));
         self.sh.note_found(&st.body, &st.settings);
-        if hash != st.hash {
+        if std::mem::take(&mut self.told) || hash != st.hash {
             st.hash = hash;
             st.revision += 1;
             st.emit_pending = true;
@@ -1791,6 +1879,10 @@ mod tests {
     mod papers_tests;
     #[path = "coord_made_tests.rs"]
     mod made_tests;
+    #[path = "coord_next_tests.rs"]
+    mod next_tests;
+    #[path = "coord_talks_tests.rs"]
+    mod talks_tests;
     const DAY_MS: i64 = 24 * 3_600_000;
     use crate::live::{Core, Emit, Paths};
     use std::sync::atomic::AtomicUsize;
@@ -2690,6 +2782,103 @@ mod tests {
         let mut w = Worker::new(c.0.clone());
         w.step(0, now_ms());
         assert_eq!(w.reservations[0].state, "not_found");
+    }
+
+    #[test]
+    fn a_reload_reads_the_files_again_and_writes_none() {
+        let e = env();
+        let c = Coord::new(e.live.clone());
+        c.set(settings(&e)).unwrap();
+        let (data, gen) = (e.tmp.path().join("data"), c.0.gen.load(Ordering::SeqCst));
+        let mut j = Journal::default();
+        (j.known, j.seen) = (["a".to_string()].into(), ["a".to_string()].into());
+        c.0.save_journal(&j);
+        let before = hashes(&data);
+        c.reload();
+        let on = |c: &Coord| {
+            let st = c.0.st();
+            (st.running, st.invalid, st.settings.owner_name.clone())
+        };
+        assert_eq!((c.0.gen.load(Ordering::SeqCst), on(&c).0), (gen, true), "nothing changed: the same thread goes on");
+        assert!(c.0.journal().seen.contains("a"));
+        assert_eq!(hashes(&data), before);
+        // Changed by hand: taken, by one new thread in place of the other.
+        let mut s = c.0.st().settings.clone();
+        s.owner_name = "Aurora".into();
+        fs::write(c.0.file(), serde_json::to_string(&s).unwrap()).unwrap();
+        fs::write(c.0.made_file(), r#"{"list":[]}"#).unwrap();
+        let before = hashes(&data);
+        c.reload();
+        assert_eq!((on(&c), c.0.gen.load(Ordering::SeqCst)), ((true, false, "Aurora".into()), gen + 1));
+        assert_eq!(hashes(&data), before);
+        // Turned off by hand: off.
+        s.enabled = false;
+        fs::write(c.0.file(), serde_json::to_string(&s).unwrap()).unwrap();
+        c.reload();
+        let st = c.0.st();
+        assert_eq!((st.running, st.status), (false, "off"));
+    }
+
+    #[test]
+    fn a_broken_file_never_replaces_what_is_known_and_is_never_written_over() {
+        let e = env();
+        let c = Coord::new(e.live.clone());
+        c.set(settings(&e)).unwrap();
+        c.0.journal().seen.insert("a".into());
+        let (data, files) = (e.tmp.path().join("data"), [c.0.file(), c.0.made_file(), c.0.journal_file()]);
+        files.iter().for_each(|f| fs::write(f, "{ broken").unwrap());
+        let before = hashes(&data);
+        c.reload();
+        assert_eq!(hashes(&data), before);
+        let on = |c: &Coord| {
+            let st = c.0.st();
+            (st.running, st.settings.enabled, st.invalid, st.settings.owner_name.clone())
+        };
+        assert_eq!(on(&c), (true, true, true, "Aurore".into()));
+        assert!(c.0.journal().seen.contains("a"));
+        assert_eq!(c.set(serde_json::json!({ "ownerName": "Other" })).err().as_deref(), Some("settings_invalid"));
+        assert_eq!(fs::read_to_string(&files[0]).unwrap(), "{ broken");
+        // What has to be written keeps the broken text beside.
+        c.0.save_journal(&Journal::default());
+        assert_eq!(load_journal(&files[2]), Journal::default());
+        let aside = fs::read_dir(&data).unwrap().flatten().find(|f| f.file_name().to_string_lossy().starts_with("coordination-journal.json.invalid-")).unwrap();
+        assert_eq!(fs::read_to_string(aside.path()).unwrap(), "{ broken");
+        // Repaired by hand: good again.
+        let mut s = c.0.st().settings.clone();
+        s.owner_name = "Aurora".into();
+        fs::write(&files[0], serde_json::to_string(&s).unwrap()).unwrap();
+        c.reload();
+        assert_eq!(on(&c), (true, true, false, "Aurora".into()));
+        assert!(c.set(serde_json::json!({ "enabled": false })).is_ok());
+    }
+
+    #[test]
+    fn a_reload_reads_a_document_whose_size_and_date_did_not_change() {
+        let e = env();
+        let c = coord(&e, settings(&e));
+        let text = |id: &str| format!("<!-- mission id=\"{id}\" status=\"blocked\" owner=\"claude\" updated=\"2026-12-26T10:00+01:00\" title=\"T\" -->\n");
+        let file = e.root.join("TASKS.md");
+        fs::write(&file, text("HUB-1")).unwrap();
+        let date = fs::metadata(&file).unwrap().modified().unwrap();
+        {
+            let mut st = c.0.st();
+            (st.running, st.open_until) = (true, i64::MAX); // the thread is this test
+            save_settings(&c.0.file(), &st.settings).unwrap();
+        }
+        let mut w = Worker::new(c.0.clone());
+        let mut ids = |now: i64| {
+            w.step(0, now);
+            c.0.st().body.missions.iter().map(|m| m.id.clone()).collect::<Vec<_>>()
+        };
+        let t = now_ms();
+        assert_eq!(ids(t), ["HUB-1"]);
+        fs::write(&file, text("HUB-2")).unwrap();
+        fs::File::options().write(true).open(&file).unwrap().set_modified(date).unwrap();
+        c.0.st().force_full = true;
+        assert_eq!(ids(t + 1_000), ["HUB-1"]);
+        c.reload();
+        assert_eq!(ids(t + 2_000), ["HUB-2"]);
+        assert!(!c.0.st().reread);
     }
 
     #[test]

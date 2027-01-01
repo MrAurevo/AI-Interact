@@ -184,6 +184,52 @@ const START_FR = {
     'Quand le propriétaire confirme que tout est terminé, propose une seule fois un nettoyage : chemins, tailles, raisons, documents à garder. Ne supprime rien sans son accord explicite sur la liste. La clôture n’est pas un accord.',
   ],
   full: (path) => `Si ${path} existe et que tu peux le lire, applique aussi ses règles. Pour l’identifiant, les documents et leur emplacement, c’est ce message qui compte.`,
+  // A project that goes on. `old` is for a new chat, which knows nothing of it. `ask`, `wait` and `first` stand for a request left empty.
+  // The rest is for a conversation that goes on: it knows the project, so only what is about working with several AIs is said.
+  go: {
+    old: 'Ce projet est déjà commencé : lis ses fichiers et vérifie où il en est avant d’agir.',
+    ask: 'Pas encore de demande précise : je veux d’abord savoir où en est le projet.',
+    wait: 'Commence par lire les fichiers de suivi et le projet. Dis au propriétaire, en quelques lignes, où en est le projet et ce que tu proposes ensuite, puis attends son accord. Avant cet accord, ne commence rien : ni les étapes qui suivent, ni aucune modification.',
+    first: 'D’abord, avant tout le reste : dis où en est le projet, propose la suite, et attends l’accord du propriétaire. Ne commence rien avant.',
+    you: (name) => `On continue cette discussion. Tu es ${name}, orchestrateur de cette mission : tu connais déjà le projet.`,
+    blocks: 'Termine ta réponse par un bloc à copier par partenaire :',
+    keep: 'N’écrase, ne déplace et ne renomme aucun document existant.',
+    // Same documents and same marks as the long steps (`steps`, `mine.steps`, `again.goOn`), said once and shortly.
+    steps: (a) => [
+      `L’identifiant de cette mission est ${a.id}. Tous ses documents vont dans ${a.folder}, et nulle part ailleurs : AI-Interact les y attend. ${START_FR.go.keep}`,
+      'Dans un dépôt Git, le dossier AI-Coordination ne doit pas partir en ligne : ajoute-le au fichier donné par « git rev-parse --git-path info/exclude », puis contrôle avec « git check-ignore ». Si le contrôle échoue, n’écris rien et préviens le propriétaire.',
+      `Écris cette ligne en tête du tableau des lots${a.central ? `, et aussi à la fin de ${a.central}` : ''}, puis tiens son état et sa date à jour :\n   ${START_FR.mark(a)}\n   ${START_FR.states}`,
+      'Écris ces documents. Tableau des lots : Lot, Responsable, Résultat, Fichiers, Dépend de, Contrôle, État. Les consignes de chacun suffisent à une nouvelle conversation : travail demandé, fichiers permis et interdits, contrôles, critères de réussite, où noter les résultats.',
+      a.alone ? START_FR.crew.last : START_FR.go.blocks,
+    ],
+    mine: (a) => [
+      `La mission ${a.id} se suit dans ${a.many ? 'ces fichiers' : 'ce fichier'} : relis-${a.many ? 'les' : 'le'}, cela a pu changer. Garde ${a.many ? 'leur' : 'sa'} forme. N’efface, ne déplace et ne renomme rien, et n’en change pas les règles pour les IA.`,
+      `Ajoute une section dont le titre contient ${a.id} : la demande, l’équipe, les fichiers réservés, les règles de PENDANT LE TRAVAIL et de SÉCURITÉ, puis une ligne par tâche avec son IA et son état (à faire, en cours, bloqué, en relecture, terminé), sous la forme déjà utilisée.${a.whole ? ` Chaque fichier utilisé pour cette mission porte ${a.id} dans un titre.` : ''}`,
+      ...(a.md ? [`Dans un fichier .md, ajoute juste sous le titre de la mission cette ligne et tiens-la à jour :\n   ${START_FR.mark(a)}\n   États admis : ready, in_progress, blocked, waiting_review, waiting_approval, completed, cancelled.`] : []),
+      `Écris les consignes de chaque ${a.alone ? 'agent qui a du travail' : 'IA'} pour qu’une nouvelle conversation puisse travailler avec ${a.many ? 'ces fichiers seuls' : 'ce fichier seul'}.`,
+      a.alone ? START_FR.crew.last : START_FR.go.blocks,
+    ],
+    goOn: (a) => [
+      `Relis les documents de la mission dans ${a.folder}, ils ont pu changer. ${a.named ? `Garde l’identifiant ${a.id}` : `Donne-lui l’identifiant ${a.id}`}, les lots terminés, les décisions et les fichiers réservés. Ne refais rien. ${START_FR.go.keep}`,
+      'Si ce dossier est dans un dépôt Git, contrôle avec « git check-ignore » qu’il reste en dehors. Sinon, préviens le propriétaire avant d’y écrire.',
+      `Mets à jour l’état et la date de la ligne de la mission${a.central ? `, aussi dans ${a.central}` : ''}. S’il n’y en a pas, ajoute-la en tête du tableau des lots :\n   ${START_FR.mark(a)}\n   ${START_FR.states}`,
+      a.alone ? START_FR.crew.last : `Mets à jour les consignes de chaque partenaire, puis termine ta réponse par un bloc à copier par partenaire :`,
+    ],
+  },
+  // A mission is finished and the same team takes the next one (next.js): said to a conversation that knows the project.
+  next: {
+    you: (name) => `Tu es ${name}, orchestrateur.`,
+    done: (id, title) => `La mission ${[id || 'd’avant', title].filter(Boolean).join(' ')} est finie.`,
+    prepare: (next) => (next ? `Prépare la suivante, avec un nouveau numéro : l’identifiant ${next}, exactement.` : 'Prépare la suivante, avec un nouvel identifiant, jamais utilisé avant.'),
+    agents: (list) => `agents : ${list}`,
+    ask: 'Si le propriétaire n’a pas dit ce qu’il veut pour cette nouvelle mission, demande-le-lui et attends sa réponse. Avant cela, ne commence rien.',
+    team: 'Même équipe par défaut, sans la figer : change un agent seulement si le travail le demande, dis-le au propriétaire et écris l’équipe dans les documents de la nouvelle mission.',
+    same: 'Garde la même organisation et les mêmes sortes de documents. Si la mission d’avant avait son propre dossier, crée à côté celui de la nouvelle, au nom de son identifiant ; si un seul fichier tient tout, ajoutes-y une section dont le titre contient le nouvel identifiant.',
+    kept: (folder) => `L’ancienne mission reste telle quelle${folder ? ` (${folder})` : ''} : n’efface, ne déplace et ne renomme rien de ce qui la concerne.`,
+    mark: 'Écris cette ligne en tête du tableau des lots de la nouvelle mission (AI-Interact la reconnaît ainsi), puis tiens son état et sa date à jour :',
+    git: 'Dans un dépôt Git, le dossier AI-Coordination ne doit pas partir en ligne : contrôle avec « git check-ignore » avant d’y écrire. Si le contrôle échoue, n’écris rien et préviens le propriétaire.',
+    blocks: 'Termine ta réponse par un bloc à copier par partenaire, comme pour la mission d’avant.',
+  },
 };
 
 /** Words of a request that hint at its size, French and English (the owner writes in either). Compared without accents, in lower case. */

@@ -9,6 +9,8 @@ use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
 
+/// What the face says when the turn ended on an error of the service: nobody is at work any more, unlike after a tool that failed.
+pub const API_ERROR: &str = "API error";
 pub const DONE_TO_IDLE_MS: i64 = 15_000;
 pub const FORK_DELAY_MS: i64 = 15_000;
 /// Hooks that run in parallel may arrive out of order: how long an unknown Codex session waits
@@ -344,7 +346,7 @@ impl Faces {
                 e.pending_tools = 0;
                 e.set(FaceState::Done, "", now_ms);
             }
-            "StopFailure" => e.set(FaceState::Error, "API error", now_ms),
+            "StopFailure" => e.set(FaceState::Error, API_ERROR, now_ms),
             "SubagentStart" => {
                 e.session.subagents += 1;
                 e.session.last_ms = now_ms;

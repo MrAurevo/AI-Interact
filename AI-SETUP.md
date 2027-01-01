@@ -4,7 +4,7 @@ Paste one of these prompts into your coding assistant (Claude Code, or any other
 commands on your Windows PC). Each prompt stands on its own: it names the repository, says exactly what to do,
 and says what the assistant must not do. Replace the example paths in `<angle brackets>` with your own.
 
-Repository: <https://github.com/Mr-Aurevo-X/AI-Interact> (source only: there is no release to download).
+Repository: <https://github.com/MrAurevo/AI-Interact> (source only: there is no release to download).
 
 In every prompt, `<clone>` is the folder where you cloned the repository, for example `C:\Projects\AI-Interact`.
 
@@ -13,7 +13,7 @@ In every prompt, `<clone>` is the folder where you cloned the repository, for ex
 ## 1. Check the requirements and build
 
 ```text
-Build AI-Interact from https://github.com/Mr-Aurevo-X/AI-Interact on this Windows PC. It is source only:
+Build AI-Interact from https://github.com/MrAurevo/AI-Interact on this Windows PC. It is source only:
 there is no release to download.
 1. Check the requirements from its README: Windows 10/11 64-bit, Git, Rust stable with the MSVC toolchain,
    the Microsoft C++ Build Tools (Desktop development with C++), the WebView2 Runtime, and the Tauri CLI v2
@@ -30,7 +30,7 @@ anything on GitHub.
 ## 2. Run it as a desktop app
 
 ```text
-Start AI-Interact (https://github.com/Mr-Aurevo-X/AI-Interact) as a desktop app.
+Start AI-Interact (https://github.com/MrAurevo/AI-Interact) as a desktop app.
 Use <clone>\target\release\ai-interact.exe. If it does not exist, stop and tell me to build it first
 (prompt 1 of AI-SETUP.md). Start it without arguments and without waiting for it to exit.
 Then tell me: the tray icon is in the notification area; Ctrl+Alt+I switches between the corner window and
@@ -41,7 +41,7 @@ Rules: do not install, change or remove anything. Do not edit ~/.claude/settings
 ## 3. Run it in the browser
 
 ```text
-Start AI-Interact (https://github.com/Mr-Aurevo-X/AI-Interact) in browser mode.
+Start AI-Interact (https://github.com/MrAurevo/AI-Interact) in browser mode.
 Run <clone>\target\release\ai-interact.exe --browser without waiting for it to exit. It serves the interface
 on http://127.0.0.1:3646 and opens it in my default browser. If that port is taken, use --port 3747 instead
 and give me the address. If the exe does not exist, stop and tell me to build it first (prompt 1).
@@ -51,7 +51,7 @@ Rules: do not install, change or remove anything. Do not open the port to other 
 ## 4. Install, repair or remove the hooks
 
 ```text
-Help me with the Claude Code hooks of AI-Interact (https://github.com/Mr-Aurevo-X/AI-Interact).
+Help me with the Claude Code hooks of AI-Interact (https://github.com/MrAurevo/AI-Interact).
 Do not edit ~/.claude/settings.json yourself: the app does it with a backup.
 1. Make sure AI-Interact is running (<clone>\target\release\ai-interact.exe); start it if not.
 2. Tell me to open the full window (Ctrl+Alt+I) and press the hooks button in the top bar, or use the tray
@@ -68,7 +68,7 @@ Rules: never write to ~/.claude/settings.json, never delete a backup, never touc
 ### Codex sessions (optional)
 
 ```text
-Connect Codex to AI-Interact (https://github.com/Mr-Aurevo-X/AI-Interact) on this Windows PC.
+Connect Codex to AI-Interact (https://github.com/MrAurevo/AI-Interact) on this Windows PC.
 1. Check that %LOCALAPPDATA%\AI-Interact\bin\ai-interact-hook.exe exists. If not, stop: the Claude Code hooks
    must be installed from the app first (prompt 4).
 2. Read the section "Codex sessions (optional)" of the README and show me the entries it gives.
@@ -82,7 +82,7 @@ Rules: change no other Codex setting, never approve the hooks for me, never touc
 ## 5. Add code folders
 
 ```text
-Add code folders to AI-Interact (https://github.com/Mr-Aurevo-X/AI-Interact) so its brain is drawn from them.
+Add code folders to AI-Interact (https://github.com/MrAurevo/AI-Interact) so its brain is drawn from them.
 Folders to add: <C:\Projects> <D:\Work>
 Use the command line of <clone>\target\release\ai-interact.exe, one folder at a time, in PowerShell:
   Start-Process "<exe>" -ArgumentList 'roots','add','"<folder>"' -Wait -NoNewWindow
@@ -94,7 +94,7 @@ Rules: only use the roots command; do not edit settings.json by hand; change not
 ## 6. Choose the faces
 
 ```text
-Help me choose the faces in AI-Interact (https://github.com/Mr-Aurevo-X/AI-Interact). Do not edit any file.
+Help me choose the faces in AI-Interact (https://github.com/MrAurevo/AI-Interact). Do not edit any file.
 Explain, step by step: open the full window (Ctrl+Alt+I), menu ⚙ → "Face styles...". There are six faces:
 Blob (default), Robot, Ghost, Cat, Sphere, Minimal. I can set a default face and one face per project folder;
 on the Faces board I can drag the session tiles where I want. Each face shows its session's state (idle,
@@ -105,7 +105,7 @@ Settings → "Notify when a session waits" adds a desktop notification when a se
 ## 7. Set up the Tools page (gitleaks, ruff, cargo-audit)
 
 ```text
-Help me use the Tools page of AI-Interact (https://github.com/Mr-Aurevo-X/AI-Interact).
+Help me use the Tools page of AI-Interact (https://github.com/MrAurevo/AI-Interact).
 1. Check which of these are on my PATH: gitleaks version, ruff --version, cargo audit --version.
    For each missing one, tell me the official install method and ask me before installing anything.
 2. Explain where the tools are: full window, menu ⚙ → "Tools...". The presets gitleaks, ruff and cargo-audit
@@ -132,7 +132,7 @@ Rules: do not delete or edit the report; do not commit or push anything.
 ## 9. Uninstall
 
 ```text
-Help me remove AI-Interact (https://github.com/Mr-Aurevo-X/AI-Interact) cleanly.
+Help me remove AI-Interact (https://github.com/MrAurevo/AI-Interact) cleanly.
 1. Tell me to press "Remove hooks" in its full window (or "Repair hooks" first if that is what it shows), or
    use the tray menu. Do not edit ~/.claude/settings.json yourself. When I say it is done, read it (read only)
    and confirm that no entry mentions ai-interact-hook.
@@ -174,7 +174,7 @@ CLAUDE.md files. No launch at startup and no menu entry without asking me. Do no
 ### 11. Port and build on macOS
 
 ```text
-Port AI-Interact (https://github.com/Mr-Aurevo-X/AI-Interact) to this Mac and build it. It is a Tauri v2 app
+Port AI-Interact (https://github.com/MrAurevo/AI-Interact) to this Mac and build it. It is a Tauri v2 app
 (Rust + vanilla JS) written for Windows; the goal is a working local build for me, not a pull request.
 1. Requirements: check and list what is missing, ask me before installing anything: Xcode Command Line
    Tools (xcode-select --install), rustup (stable), the Tauri CLI v2

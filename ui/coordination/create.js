@@ -3,7 +3,7 @@
 // of the project is written here or there.
 import { filesOf, isFollowed, samePath } from './existing.js';
 import { chosenOf, standing } from './crew.js';
-import { LEVELS, cleanPath, clean, composeStart, dirsOf, levelOf, line, member, newDraft } from './start.js';
+import { LEVELS, cleanPath, clean, composeStart, dirsOf, isGoing, isTalkAi, isTalkId, levelOf, line, member, newDraft, talkOf } from './start.js';
 
 /** The app keeps 48 KB of a form: a longer request belongs in a file of the project. */
 const MAX_BYTES = 46000;
@@ -11,10 +11,21 @@ const EMPTY = { folder: '', rules: [], places: [], texts: [], missions: [], clos
 const list = (x) => (Array.isArray(x) ? x : []);
 const text = (x) => (typeof x === 'string' ? x : '');
 
+const FROM = ['app', 'terminal', 'editor'];
+/** A conversation as a tile keeps it (`{ ai, id: '' }` for a new chat), or null for anything that does not have the shape of one. */
+function talkFrom(t) {
+  if (!t || typeof t !== 'object' || !isTalkAi(t.ai)) return null;
+  if (t.id === '') return { ai: t.ai, id: '' };
+  if (!isTalkId(t.id)) return null;
+  // Cut, then cleaned again: half a sign left at the end would be refused by the app.
+  return { ai: t.ai, id: t.id, title: line(line(text(t.title)).slice(0, 200)) || null, lastMs: Number.isFinite(t.lastMs) ? t.lastMs : null, from: FROM.includes(t.from) ? t.from : 'terminal', sub: line(text(t.sub)) };
+}
+
 /** The form, without what only serves while it is filled. */
 export function kept(draft) {
   const { name, what, level, lead, notes, limits, checks, files, added, dirs, only, reuse, seen, picked, agentDirs } = draft;
   return {
+    start: isGoing(draft) ? 'go' : 'new', talk: talkFrom(talkOf(draft)),
     name: line(name), path: cleanPath(draft.path), what: clean(what), level, team: draft.team.map(({ id, base, name: n, role, custom }) => ({ id, base, name: line(n), role: line(role), custom })), lead,
     notes: clean(notes), limits: clean(limits), checks: clean(checks), files, added, dirs, only, reuse: reuse ? { key: reuse.key, kind: reuse.kind, mission: reuse.mission ?? null } : null,
     seen: seen ? { folder: seen.folder, places: seen.places, rules: seen.rules, state: standing(draft) } : null,
@@ -29,6 +40,10 @@ export function fromKept(k) {
   const d = newDraft();
   if (!k || typeof k !== 'object') return d;
   for (const f of ['name', 'path', 'what', 'notes', 'limits', 'checks']) d[f] = text(k[f]);
+  // A tile made before was for a new project. The conversation only counts when a project goes on; the chosen one stays chosen.
+  d.start = k.start === 'go' ? 'go' : 'new';
+  const talk = d.start === 'go' ? talkFrom(k.talk) : null;
+  d.talk = talk && (talk.id ? talk : 'new');
   const ids = new Map(), team = list(k.team).filter((m) => m && typeof m === 'object').map((m) => {
     const base = text(m.base), n = { ...member(base && text(m.name).startsWith(base) ? base : null, text(m.name), !!m.custom), role: text(m.role) };
     ids.set(m.id, n.id);
@@ -57,13 +72,22 @@ export function fromKept(k) {
   return d;
 }
 
-/** What the tile says the coordination is about: the first line of the request, or the mission that goes on. */
+/** A long line, cut at a word. */
+function short(s) {
+  if (s.length <= 90) return s;
+  const cut = s.slice(0, 89), at = cut.lastIndexOf(' ');
+  return line(`${(at > 50 ? cut.slice(0, at) : cut).replace(/[\s,;:.]+$/, '')}…`);
+}
+
+/** The title of a conversation comes from a file: one line, in quotation marks it cannot close, so that it reads as a name and never as
+ *  something asked when it is copied into a document for an AI. */
+const named = (title) => { const s = short(line(title).replace(/["“”«»]/g, "'")); return s && `“${s}”`; };
+
+/** What the tile says the coordination is about: the first line of the request, or else the mission that goes on, the conversation
+ *  that does, or the project. */
 export function titleOf(draft) {
   const first = line(clean(draft.what).split('\n').find((l) => l.trim()) ?? ''), m = draft.reuse?.mission;
-  if (!first) return line(m?.title) || line(m?.id) || line(draft.name);
-  if (first.length <= 90) return first;
-  const cut = first.slice(0, 89), at = cut.lastIndexOf(' ');
-  return `${(at > 50 ? cut.slice(0, at) : cut).replace(/[\s,;:.]+$/, '')}…`;
+  return short(first) || line(m?.title) || line(m?.id) || named(talkOf(draft)?.title) || line(draft.name);
 }
 
 /** What the app needs to create it. A mission whose documents are where the app does not look by itself is followed by its files. */
@@ -90,6 +114,10 @@ function liveAgain(draft) {
 export const promptOf = (made, { ownerName = '', root = '', lang = 'en' } = {}) => composeStart(fromKept(made.draft), { ownerName, root, lang, id: made.id, project: made.project ?? '' });
 
 /** The form of a tile, to change its message. Its agents are looked for again, so what is already there is worked out again too. */
-export const draftOf = (made, config) => Object.assign(liveAgain(fromKept(made.draft)), {
-  edit: { key: made.key, id: made.id, folder: made.folder, taken: !!line(made.draft?.reuse?.mission?.id) }, private: !!(config?.projects ?? []).find((p) => p.id === made.project)?.private,
-});
+export function draftOf(made, config) {
+  const project = (config?.projects ?? []).find((p) => p.id === made.project);
+  return Object.assign(liveAgain(fromKept(made.draft)), {
+    // A project that left the settings no longer says it: the tile does.
+    edit: { key: made.key, id: made.id, folder: made.folder, taken: !!line(made.draft?.reuse?.mission?.id) }, private: !!(project ? project.private : made.private),
+  });
+}
