@@ -134,11 +134,11 @@ export function createGo(v) {
     say(talksSaid, loading && !draft.talks ? g('talksLooking') : code ? g('talksFailed') : shut || draft.talks?.private ? g('talksPrivate') : draft.talks && !all.length ? g('talksNone') : '');
     // The one advised is ticked before the files are read: used by the owner, it is a choice, which they no longer change.
     const isOn = (x, y) => x === y || same(x, y), take = (x, key) => { pickTalk(draft, x); v.onTalk(); drawTalks(key); };
-    const row = (x, key, title, lines, tag = null) => h('label', { cls: 'cb-new-oldrow cb-go-talk' },
+    const row = (x, key, title, lines, tags = []) => h('label', { cls: 'cb-new-oldrow cb-go-talk' },
       h('input', { attrs: { type: 'radio', name: ids('talk'), checked: isOn(x, on) }, dataset: { field: 'talk', fk: key }, on: onPick(isOn(x, on), () => isOn(x, draft.talk), () => take(x, key)) }),
-      h('span', {}, h('span', { cls: 'cb-go-title' }, h('b', { text: title }), tag ? h('em', { cls: tag === 'busy' ? 'is-busy' : '', text: g(tag) }) : null), lines.filter(Boolean).map((text) => h('small', { text }))));
+      h('span', {}, h('span', { cls: 'cb-go-title' }, h('b', { text: title }), tags.map((k) => h('em', { cls: k === 'best' ? '' : `is-${k}`, text: g(k) }))), lines.filter(Boolean).map((text) => h('small', { text }))));
     refill(rows, [
-      ...shown.map((x) => row(x, `talk-${x.ai}-${x.id}`, x.title || g('untitled'), [[x.ai, x.lastMs ? v.when(x.lastMs) : null, g(`from.${x.from}`), x.sub ? g('tree', { name: x.sub }) : null].filter(Boolean).join(' · '), x.ai !== lead ? g('leads', { name: x.ai }) : null], same(x, best) ? 'best' : x.busy ? 'busy' : null)),
+      ...shown.map((x) => row(x, `talk-${x.ai}-${x.id}`, x.title || g('untitled'), [[x.ai, x.lastMs ? v.when(x.lastMs) : null, g(`from.${x.from}`), x.sub ? g('tree', { name: x.sub }) : null].filter(Boolean).join(' · '), x.ai !== lead ? g('leads', { name: x.ai }) : null], [same(x, best) ? 'best' : x.busy ? 'busy' : null, x.archived ? 'archived' : null].filter(Boolean))),
       hiddenOnes ? button(g('allTalks', { n: ordered.length }), () => { const next = ordered[SHORT]; whole = true; drawTalks(`talk-${next.ai}-${next.id}`); }, { key: 'go-all-talks' }) : null,
       draft.talks?.more && !hiddenOnes ? h('p', { cls: 'cb-hint', text: g('talksMore') }) : null,
       row('new', 'talk-new', g('newTalk'), [g('newTalkHint')]),

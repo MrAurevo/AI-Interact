@@ -15,6 +15,8 @@ export function createCoordinationApi(invoke) {
     // what was said. Then one of them, or a new one with the message in it, opened in the app of that AI.
     projects: () => invoke('list_coordination_projects'),
     talks: (path, denied = []) => invoke('list_coordination_talks', { path, denied }),
+    /** Yes or no: the Claude app has the conversation of this tile among its archived ones. */
+    talkArchived: (key) => invoke('is_coordination_talk_archived', { key }),
     openTalk: (key, { ai, id = '', text = '' }) => invoke('open_coordination_talk', { key, ai, id, text }),
     // What to paste in a terminal when its app cannot take the conversation: `{ command }`, '' when the program was not found.
     talkCommand: (key, { ai, id }) => invoke('coordination_talk_command', { key, ai, id }),

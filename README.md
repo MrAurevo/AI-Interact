@@ -173,7 +173,7 @@ You get:
 |---|---|
 | `target\release\ai-interact.exe` | The app. Runs as is, nothing to install. |
 | `target\release\ai-interact-hook.exe` | The hook relay your AIs call (see [The hooks](#the-hooks)). |
-| `target\release\bundle\nsis\AI-Interact_2.3.0_x64-setup.exe` | An optional installer (per user, Start menu entry). |
+| `target\release\bundle\nsis\AI-Interact_2.3.1_x64-setup.exe` | An optional installer (per user, Start menu entry). |
 
 Nothing is code-signed: if you run the installer, Windows SmartScreen may ask you to confirm
 (**More info → Run anyway**). Running `target\release\ai-interact.exe` directly avoids the installer altogether.
@@ -494,7 +494,7 @@ looks at it once, tells what it found and fills in the settings. Nothing in it i
 ### Continue a project you already have
 
 Pick one of the projects that already have Claude or Codex conversations, the latest first, or choose another folder. What the app finds is
-filled in: team, agents, rules and follow-up files. Its conversations are listed by title and date (the 60 latest). The latest one of the
+filled in: team, agents, rules and follow-up files. Its conversations are listed by title and date of the last exchange (the 60 latest). The latest one of the
 orchestrator's AI where no AI is at work is suggested and already picked; you can take another or a **new chat**. What you want to do now is optional: left empty, the message asks the orchestrator to read the
 files, say where the project stands and propose what comes next.
 
@@ -504,6 +504,7 @@ When the orchestrator is Claude or Codex, the tile then has a button to open the
 |---|---|
 | A new chat | The app of Claude or Codex opens in the project folder with the message written. You send it. |
 | A conversation of the app | It opens. You paste the message. |
+| One that is archived in the Claude app | It is marked "archived". It opens, you click "Unarchive" in Claude, then you paste the message. |
 | A Claude conversation of a terminal | Claude Code's own command brings it into the Claude app. You paste the message. |
 | The app of the AI cannot take it | You get a command to paste in a terminal: it goes to the right folder and starts the program by its full path. |
 

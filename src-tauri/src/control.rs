@@ -27,6 +27,8 @@ struct AppSession {
     cli_session_id: Option<String>,
     #[serde(default)]
     last_activity_at: Option<f64>,
+    #[serde(default)]
+    is_archived: serde_json::Value,
 }
 
 fn subfolders(dir: &Path) -> Vec<PathBuf> {
@@ -83,7 +85,12 @@ pub fn app_files(roots: &[PathBuf]) -> impl Iterator<Item = PathBuf> + '_ {
 
 /// The same for a session the caller already knows about, running or not (the "Where was I?" records).
 pub fn app_link(roots: &[PathBuf], id: &str) -> Result<String, String> {
-    let mut best: Option<(f64, String)> = None;
+    app_place(roots, id).map(|p| p.0).ok_or_else(|| NOT_IN_APP.into())
+}
+
+/// That link, and whether the session is archived there: it then opens with no place to write in.
+pub fn app_place(roots: &[PathBuf], id: &str) -> Option<(String, bool)> {
+    let mut best: Option<(f64, AppSession)> = None;
     for text in app_texts(roots) {
         if !text.contains(id) {
             continue;
@@ -94,10 +101,10 @@ pub fn app_link(roots: &[PathBuf], id: &str) -> Result<String, String> {
         }
         let at = s.last_activity_at.unwrap_or(0.0);
         if best.as_ref().is_none_or(|(b, _)| at > *b) {
-            best = Some((at, s.session_id));
+            best = Some((at, s));
         }
     }
-    best.map(|(_, app)| format!("claude://claude.ai/epitaxy/{app}")).ok_or_else(|| NOT_IN_APP.into())
+    best.map(|(_, s)| (format!("claude://claude.ai/epitaxy/{}", s.session_id), s.is_archived == true))
 }
 
 #[cfg(test)]
@@ -128,6 +135,8 @@ mod tests {
         put("3.json", r#"{"sessionId":"local_z","cliSessionId":"other","title":"talks about a"}"#);
         put("4.json", r#"{"sessionId":"local_x/../?q=1","cliSessionId":"evil","lastActivityAt":9}"#);
         put("5.json", "{ cut");
+        put("6.json", r#"{"sessionId":"local_6","cliSessionId":"kept","isArchived":true}"#);
+        put("7.json", r#"{"sessionId":"local_7","cliSessionId":"odd","isArchived":"true"}"#);
         let roots = app_session_roots(Some(tmp.path()), Some(&tmp.path().join("nowhere")));
         assert_eq!(roots.len(), 1);
         // The other layout, directly in the settings folder of the user: the one of Linux.
@@ -141,6 +150,8 @@ mod tests {
         }
         assert_eq!(session_link(&f, &roots, "zzz").unwrap_err(), "unknown session: zzz");
         assert_eq!(session_link(&f, &[], "a").unwrap_err(), NOT_IN_APP);
+        let archived = |id: &str| app_place(&roots, id).map(|p| p.1);
+        assert_eq!([archived("a"), archived("kept"), archived("odd"), archived("zzz")], [Some(false), Some(true), Some(false), None]);
     }
 
     #[test]

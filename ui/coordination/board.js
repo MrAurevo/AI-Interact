@@ -55,7 +55,11 @@ export function createBoard(v) {
   let asking = null;               // the one the owner is asked about before it is taken off the list
 
   let opening = null;              // the tile whose conversation is being opened: a second click does nothing
-  let opened = null;               // what came of the last one, `{ key, talk, text, bad, command }`: it stays until the next
+  let opened = null;               // what came of the last one, `{ key, talk, text, after, bad, command }`: it stays until the next. `after`: once it is out of the archived ones
+
+  const archived = new Map();      // the conversations of the tiles, `key:id` -> archived in the Claude app or not
+  const looked = new Map();        // the ones asked about since the card was selected, `key:id` -> `{ key, n }`: see `lookAgain`
+  let asks = 0;                    // the number of the last question: an older answer that comes late is not kept
 
   let settling = null;             // the finished mission whose choice is being kept
   let front = null;                // the card whose detail is shown
@@ -186,6 +190,7 @@ export function createBoard(v) {
       list.length > shown ? btn(tb('more', { n: list.length - shown }), () => { shown += PAGE; redraw(); }, { key: 'al-more' }) : null);
   }
   function choose(key) {
+    looked.clear();
     sel = key; picked = true; tab = 'messages'; asking = null; redraw();
     if (v.narrow()) v.focus('board-back');
   }
@@ -198,21 +203,47 @@ export function createBoard(v) {
   const leadOf = (c) => c.members.find((m) => m.lead)?.name ?? tb('theLead');
 
   // ---- a coordination created here
+  /** An archived conversation opens with no place to write in: that is said before it is opened. Asked once for each look at its tile. */
+  function isArchived(c, talk) {
+    const at = `${c.made.key}:${talk.id}`;
+    if (talk.ai !== 'Claude' || !talk.id || c.private) return false;
+    if (!looked.has(at) && !c.folded) askArchived(at, c.made.key);
+    return archived.get(at) === true;
+  }
+  function askArchived(at, key) {
+    const n = ++asks;
+    looked.set(at, { key, n });
+    api.talkArchived(key).then((yes) => {
+      if (looked.get(at)?.n !== n || (archived.get(at) === true) === yes) return;
+      archived.set(at, yes);
+      // What was said when it was opened no longer holds.
+      if (!yes && opened?.key === key && opened.after) opened = { ...opened, text: opened.after, after: null };
+      redraw();
+    }, () => {});
+  }
+  /** A tile that folds: its conversation is looked at when it opens, and no more once it is closed. Each look reads all the files of Claude. */
+  function unfold(c, open) {
+    const talk = talkOf(fromKept(c.made.draft));
+    if (talk && open) isArchived({ ...c, folded: false }, talk); else if (talk) looked.delete(`${c.made.key}:${talk.id}`);
+  }
   /** Copies the message, then opens the conversation it is for. Copied first: once the other app is in front, this one may not write there. */
   async function openFor(c, talk, text) {
     const key = c.made.key;
     if (opening) return;
     opening = key; opened = null; redraw();
     const copied = await copyText(text);
-    let said, bad = null, command = null;
+    let said, after = null, bad = null, command = null;
     try {
-      const { filled } = await api.openTalk(key, { ai: talk.ai, id: talk.id, text: talk.id ? '' : text });
-      said = tb(!copied ? 'copyFail' : filled ? 'openedFilled' : talk.id ? 'openedTalk' : 'openedPaste');
+      const got = await api.openTalk(key, { ai: talk.ai, id: talk.id, text: talk.id ? '' : text });
+      archived.set(`${key}:${talk.id}`, got.archived === true); looked.set(`${key}:${talk.id}`, { key, n: ++asks });
+      const how = got.filled ? 'openedFilled' : got.archived ? 'openedArchived' : talk.id ? 'openedTalk' : 'openedPaste';
+      said = copied ? tb(how) : tb('copyFail') + (got.archived ? ` ${tb('unarchive')}` : '');
+      if (got.archived) after = tb(copied ? 'openedTalk' : 'copyFail');
     } catch (e) { bad = NOT_OPEN.includes(String(e)) ? String(e) : 'failed'; said = tb(`openFail.${bad}`) + (copied ? '' : ` ${tb('copyFail')}`); }
     // The app could not show the conversation: its terminal still can, with the line the backend gives. '' when the program is not there.
     if (talk.id && ['not_in_app', 'no_app'].includes(bad)) { try { command = (await api.talkCommand(key, { ai: talk.ai, id: talk.id })).command || ''; } catch (_) { command = ''; } }
     opening = null;
-    opened = { key, talk: `${talk.ai}:${talk.id}`, text: said, bad, command };
+    opened = { key, talk: `${talk.ai}:${talk.id}`, text: said, after, bad, command };
     redraw(); toast(said, !!bad);
     if (document.activeElement === document.body) v.focus(`talk-${key}`);
   }
@@ -222,12 +253,12 @@ export function createBoard(v) {
   function opener(c, text, due) {
     const talk = talkOf(fromKept(c.made.draft)), key = c.made.key;
     if (!talk) return null;
-    const was = opened?.key === key && opened.talk === `${talk.ai}:${talk.id}` ? opened : null, title = talk.title;
-    return [talk.id && !c.private ? h('p', { cls: 'cb-talk', text: tb('talkIs', { title: title || t('coord.go.untitled') }) }) : null,
+    const was = opened?.key === key && opened.talk === `${talk.ai}:${talk.id}` ? opened : null, title = talk.title, away = isArchived(c, talk);
+    return [talk.id && !c.private ? h('p', { cls: 'cb-talk' }, h('span', { text: tb('talkIs', { title: title || t('coord.go.untitled') }) }), away ? h('em', { text: t('coord.go.archived') }) : null) : null,
       h('div', { cls: 'cb-btnrow' }, btn(tb(talk.id ? 'openTalk' : 'openNew'), () => openFor(c, talk, text), { cls: due ? 'is-go' : '', ic: 'play', key: `talk-${key}`, attrs: { disabled: opening !== null, 'aria-busy': opening === key ? 'true' : null } }), copyButton(c, text, false)),
       was ? h('div', { cls: `cb-opened${was.bad ? ' is-bad' : ''}` }, h('p', {}, icon(was.bad ? 'warn' : 'check'), h('span', { text: was.text })), isGone(c) ? h('div', { cls: 'cb-btnrow' }, editButton(c)) : null,
         was.command ? [h('span', { cls: 'cb-hint', text: tb('command') }), h('code', { text: was.command, attrs: { tabindex: 0 } }), h('div', { cls: 'cb-btnrow' }, btn(tb('copyCommand'), () => copy(was.command), { key: `command-${key}` }))] : was.command === '' ? h('span', { cls: 'cb-hint', text: tb('noCommand') }) : null)
-        : due ? h('p', { cls: 'cb-hint', text: tb(talk.id ? 'openTalkHint' : 'openNewHint', { name: talk.ai }) }) : null];
+        : due ? h('p', { cls: 'cb-hint', text: tb(talk.id ? 'openTalkHint' : 'openNewHint', { name: talk.ai }) + (away ? ` ${tb('unarchive')}` : '') }) : null];
   }
   const copyButton = (c, text, main) => btn(tb('copyPrompt'), () => copy(text), { cls: main ? 'is-go' : '', key: `prompt-${c.made.key}`, attrs: { 'aria-label': tb('copyOf', { what: tb('prompt', { name: leadOf(c) }), name: idOf(c) }) } });
   /** The whole message for the orchestrator, and what can be done with the coordination. `due`: nothing says yet that it was given. */
@@ -353,9 +384,9 @@ export function createBoard(v) {
     show(key) { want = key; listing = null; asking = null; Object.assign(filter, { state: 'open', project: '', ai: '', level: '' }); shown = PAGE; },
     /** What was created here, when the documents are not read (view off, settings to complete): the messages can be given all the same. */
     prepared() {
-      const list = cardsOf({ config: v.snap()?.config, made: v.snap()?.made?.filter(hasForm) });
+      const list = cardsOf({ config: v.snap()?.config, made: v.snap()?.made?.filter(hasForm) }).map((c) => ({ ...c, folded: true }));
       if (!list.length) return null;
-      return h('section', { cls: 'cb-prepared', attrs: { 'aria-label': tb('prepared') } }, h('h2', { text: tb('prepared') }), list.map((c, i) => h('details', { cls: 'cb-prep', attrs: { open: want ? c.made.key === want : i === 0 }, dataset: { keep: `prep-${c.made.key}` } },
+      return h('section', { cls: 'cb-prepared', attrs: { 'aria-label': tb('prepared') } }, h('h2', { text: tb('prepared') }), list.map((c, i) => h('details', { cls: 'cb-prep', attrs: { open: want ? c.made.key === want : i === 0 }, dataset: { keep: `prep-${c.made.key}` }, on: { toggle: (e) => unfold(c, e.target.open) } },
         h('summary', { dataset: { fk: `prep-${c.made.key}` } }, h('b', { text: nameOf(c) }), h('span', { cls: 'cb-muted', text: [idOf(c), c.title].filter(Boolean).join(' · ') })),
         start(c, true, 'promptHintOff'), c.private ? h('p', { cls: 'cb-hint' }, icon('lock'), tb('privatePath')) : null, handle(c))));
     },
@@ -384,6 +415,8 @@ export function createBoard(v) {
             list.length > shown ? btn(tb('more', { n: list.length - shown }), () => { shown += PAGE; redraw(); }, { key: 'board-more' }) : null),
           h('aside', { cls: 'cb-scroll cb-bdetail', dataset: { scroll: 'board-detail' }, attrs: { 'aria-label': t('coord.detail') } }, detail(cur)))].filter(Boolean);
     },
+    /** The window is back in front: the conversation may have been taken out of the archived ones meanwhile. */
+    lookAgain() { [...looked].forEach(([at, { key }]) => askArchived(at, key)); },
     sig: () => JSON.stringify([filter, sel, tab, shown, picked, listing, asking, want, opening, opened, settling]),
     place: () => ({ key: sel, tab, picked, listing, filter: { ...filter } }),
     goBack(p) { sel = p.key ?? null; tab = TABS.includes(p.tab) ? p.tab : tab; picked = !!p.picked; listing = LISTS.includes(p.listing) ? p.listing : null; Object.assign(filter, p.filter); },

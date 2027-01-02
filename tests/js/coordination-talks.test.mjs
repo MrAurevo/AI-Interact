@@ -96,6 +96,13 @@ test('a busy conversation is never suggested, and can still be chosen', () => {
   assert.equal('busy' in kept(d).talk, false, 'a moment, not something to keep');
 });
 
+test('an archived conversation is suggested like another one, and that is never kept', () => {
+  const away = { ...NEW, archived: true }, d = going({ talks: talks([away, OLD]) });
+  assert.deepEqual([bestTalk(d), talkOf(d)], [away, away]);
+  assert.equal('archived' in kept(d).talk, false, 'it may be taken out of there at any time');
+  for (const lang of ['en', 'fr']) for (const key of ['coord.go.archived', 'coord.b.unarchive', 'coord.b.openedArchived']) assert.ok(STRINGS[lang][key], `${lang} ${key}`);
+});
+
 test('a private project: a new chat, and no title of a conversation kept or used', () => {
   for (const d of [going({ what: '', private: true, talk: OLD }), going({ what: '', private: true }), going({ what: '', talk: OLD, talks: { ...talks(), private: true } })]) {
     assert.deepEqual([talkOf(d), kept(d).talk], [{ ai: 'Claude', id: '' }, { ai: 'Claude', id: '' }]);

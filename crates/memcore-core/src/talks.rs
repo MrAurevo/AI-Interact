@@ -1,6 +1,7 @@
 //! The conversations a project already has with Claude and Codex, pure part: what is read in the first and the last bytes of a transcript,
 //! and the links that open a conversation in its app. No disk here (`src-tauri/src/coord_talks.rs` reads it). A title, a date and a folder are
 //! the only things taken from a transcript: never a word of what was said.
+use crate::backfill::parse_ts;
 use crate::coord::privacy::is_hidden;
 use crate::faces::project_slug;
 use crate::resume::project_folder;
@@ -51,11 +52,26 @@ pub struct Talk {
     pub sub: String,
     /// An AI is at work in it now, as far as the app was told.
     pub busy: bool,
+    /// Archived in the Claude app: it opens with no place to write in until it is taken out of there.
+    pub archived: bool,
 }
 
 /// `8-4-4-4-12` hexadecimal digits and nothing else: an identifier goes into a link and on a command line.
 pub fn is_session_id(id: &str) -> bool {
     id.len() == 36 && id.bytes().enumerate().all(|(i, b)| if matches!(i, 8 | 13 | 18 | 23) { b == b'-' } else { b.is_ascii_hexdigit() })
+}
+
+/// When something was last said, in the last bytes of a transcript of Claude or of Codex: the date of its last whole line that has one. The
+/// date of the file does not tell: the Claude app writes in old ones too, and the one of a file that stays open comes late.
+pub fn last_said(tail: &[u8]) -> Option<i64> {
+    const KEY: &[u8] = b"\"timestamp\"";
+    tail.rsplit(|b| *b == b'\n').filter(|line| line.windows(KEY.len()).any(|w| w == KEY)).find_map(|line| {
+        let v: Value = serde_json::from_slice(line).ok()?;
+        let (at, s) = (|s: &str, n: usize| s.as_bytes().get(n).copied(), v["timestamp"].as_str()?);
+        // `2026-12-31T23:59:59.123Z` and nothing longer: a number out of bounds would give any date at all.
+        let plain = s.len() <= 32 && [(4, b'-'), (7, b'-'), (10, b'T'), (13, b':'), (16, b':')].iter().all(|(n, c)| at(s, *n) == Some(*c));
+        plain.then(|| parse_ts(s)).flatten()
+    })
 }
 
 // ---------------------------------------------------------------- Claude
@@ -144,6 +160,20 @@ pub struct AppTalk {
     /// The folder it goes on in.
     #[serde(default)]
     pub cwd: Option<String>,
+    /// Anything but `true` is no: a file of another shape still gives the rest.
+    #[serde(default)]
+    is_archived: Value,
+    #[serde(default)]
+    last_activity_at: Value,
+}
+impl AppTalk {
+    pub fn archived(&self) -> bool {
+        self.is_archived == true
+    }
+    /// When the app used it last: two accounts can keep the same conversation.
+    pub fn used(&self) -> f64 {
+        self.last_activity_at.as_f64().unwrap_or(0.0)
+    }
 }
 
 /// `None` for anything else: the app does not document these files, and some of them are lists.

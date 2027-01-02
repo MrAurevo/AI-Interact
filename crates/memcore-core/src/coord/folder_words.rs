@@ -51,11 +51,22 @@ pub fn lot_state(cell: &str) -> &'static str {
     let c = fold(cell).replace(" / ", "/");
     WORDS
         .iter()
-        .find(|(w, _)| c.strip_prefix(w).is_some_and(|rest| {
-            let r = rest.trim_start();
-            r.is_empty() || r.starts_with([':', ',', '.', ';', '(', '|', '—', '–']) || r.starts_with("- ")
-        }))
+        .find(|(w, _)| c.strip_prefix(w).is_some_and(ends_there))
         .map_or("unknown", |(_, s)| s)
+}
+/// Nothing more, or a mark and a comment.
+fn ends_there(rest: &str) -> bool {
+    let r = rest.trim_start();
+    r.is_empty() || r.starts_with([':', ',', '.', ';', '(', '|', '—', '–']) || r.starts_with("- ")
+}
+
+/// The same in the state column of a coordination, where "to do" can only be a state: anywhere else it begins many a sentence.
+pub fn row_state(cell: &str) -> &'static str {
+    let c = fold(cell);
+    match lot_state(cell) {
+        "unknown" if ["a faire", "to do", "todo"].iter().any(|w| c.strip_prefix(w).is_some_and(ends_there)) => "waiting",
+        s => s,
+    }
 }
 
 /// What a column of the lot table holds, from its heading.
@@ -259,6 +270,16 @@ mod tests {
             ("En cours de relecture", "unknown"), ("pas terminée", "unknown"), ("", "unknown"), ("Terminée à moitié", "unknown"), ("valideur", "unknown"),
         ] {
             assert_eq!(lot_state(cell), want, "{cell}");
+        }
+    }
+
+    #[test]
+    fn to_do_is_a_state_in_its_column_only() {
+        for cell in ["À faire", "A faire : après le lot 1", "**à faire**", "To do", "TODO", "To do (after 1)"] {
+            assert_eq!((row_state(cell), lot_state(cell)), ("waiting", "unknown"), "{cell}");
+        }
+        for (cell, want) in [("À faire valider", "unknown"), ("Todo app", "unknown"), ("To document", "unknown"), ("", "unknown"), ("En cours", "doing"), ("Validée", "validated")] {
+            assert_eq!(row_state(cell), want, "{cell}");
         }
     }
 

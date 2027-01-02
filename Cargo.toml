@@ -5,5 +5,5 @@ members = ["crates/memcore-place", "crates/memcore-core", "crates/memcore-hook",
 [workspace.package]
 authors = ["Mr-Aurevo-X"]
 edition = "2021"
-version = "2.3.0"
+version = "2.3.1"
 publish = false

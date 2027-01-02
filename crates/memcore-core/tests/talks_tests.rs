@@ -65,10 +65,33 @@ fn the_title_somebody_gave_wins_and_the_latest_of_each_counts() {
 }
 
 #[test]
+fn the_last_date_is_the_one_of_the_last_whole_line_that_has_one() {
+    let said = |at: &str| format!("{{\"type\":\"user\",\"timestamp\":\"{at}\",\"message\":\"x\"}}\n");
+    let (noon, day) = (1_796_904_000_000, 86_400_000);
+    assert_eq!(last_said(said("2026-12-10T12:00:00.123Z").as_bytes()), Some(noon + 123));
+    // A cut first line, then lines without a date: the title, and what the app writes long after.
+    let after = "{\"type\":\"ai-title\",\"aiTitle\":\"T\"}\n{\"type\":\"last\",\"snapshot\":{\"timestamp\":\"2026-12-25T20:28:00.000Z\"}}\n";
+    let cut = "imestamp\":\"2026-12-30T12:00:00.000Z\"}\n";
+    assert_eq!(last_said(format!("{cut}{}{}{after}", said("2026-12-09T12:00:00.000Z"), said("2026-12-10T12:00:00Z")).as_bytes()), Some(noon));
+    // What somebody typed is not a date, and the order of the lines counts, not the dates.
+    let typed = r#"{"message":"{\"timestamp\":\"2026-12-31T12:00:00.000Z\"}","timestamp":"2026-12-11T12:00:00.000Z"}"#;
+    assert_eq!(last_said(typed.as_bytes()), Some(noon + day));
+    for no in ["", "{}", "[1]", "{\"timestamp\":5}", "{\"timestamp\":\"soon\"}", "{\"timestamp\":\"99999999999-12-10T12:00:00Z\"}", "{\"timestamp\":\"2026-12-10T12:00:999999999999999999999Z\"}", "{\"timestamp\":\"é026-12-10T12:00:00Z\"}", cut] {
+        assert_eq!(last_said(no.as_bytes()), None, "{no}");
+    }
+}
+
+#[test]
 fn a_file_of_the_app_that_is_something_else_is_skipped() {
     let a = app_talk(r#"{"sessionId":"local_1","cliSessionId":"abc","cwd":"D:\\x","title":"T","isArchived":true,"more":{"a":[1]}}"#).unwrap();
     assert_eq!((a.cli_session_id.as_str(), a.title.as_deref(), a.cwd.as_deref()), ("abc", Some("T"), Some("D:\\x")));
     assert_eq!(app_talk(r#"{"cliSessionId":"abc","title":null}"#).unwrap().title, None);
+    assert!(a.archived() && a.used() == 0.0);
+    assert_eq!(app_talk(r#"{"cliSessionId":"abc","lastActivityAt":1798000000000}"#).unwrap().used(), 1_798_000_000_000.0);
+    assert_eq!(app_talk(r#"{"cliSessionId":"abc","lastActivityAt":"soon"}"#).unwrap().used(), 0.0);
+    for other in [r#"{"cliSessionId":"abc"}"#, r#"{"cliSessionId":"abc","isArchived":false}"#, r#"{"cliSessionId":"abc","isArchived":null}"#, r#"{"cliSessionId":"abc","isArchived":"true"}"#] {
+        assert!(!app_talk(other).unwrap().archived(), "{other}");
+    }
     for no in [r#"["abc","T"]"#, r#"{"title":"T"}"#, "{ cut", "", "null"] {
         assert_eq!(app_talk(no), None, "{no}");
     }
@@ -139,8 +162,8 @@ fn a_message_too_long_for_a_link_is_left_out_of_it() {
 
 #[test]
 fn what_the_page_gets_has_the_names_it_expects() {
-    let t = Talk { ai: Ai::Claude, id: ID.into(), title: None, last_ms: 5, from: Start::Terminal, sub: String::new(), busy: false };
-    assert_eq!(serde_json::to_string(&t).unwrap(), format!(r#"{{"ai":"Claude","id":"{ID}","title":null,"lastMs":5,"from":"terminal","sub":"","busy":false}}"#));
+    let t = Talk { ai: Ai::Claude, id: ID.into(), title: None, last_ms: 5, from: Start::Terminal, sub: String::new(), busy: false, archived: true };
+    assert_eq!(serde_json::to_string(&t).unwrap(), format!(r#"{{"ai":"Claude","id":"{ID}","title":null,"lastMs":5,"from":"terminal","sub":"","busy":false,"archived":true}}"#));
     assert_eq!((Ai::named("Codex"), Ai::named("claude"), Ai::named("Gemini")), (Some(Ai::Codex), None, None));
 }
 

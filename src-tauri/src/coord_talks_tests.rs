@@ -2,7 +2,7 @@
 //! opens nothing.
 use super::*;
 use crate::commands::FaceDto;
-use crate::coord::talks::{at_once, at_work, command_at, ends_well, find_again, open_at, projects_at, resume_command, talks_at, Door, Fence, Line, Opened, Patience, Places, Projects, Sources, Talks};
+use crate::coord::talks::{archived_at, at_once, at_work, command_at, ends_well, find_again, open_at, projects_at, resume_command, talks_at, Door, Fence, Line, Opened, Patience, Places, Projects, Sources, Talks};
 use crate::live::tests::link_folder;
 use memcore_core::faces::project_slug;
 use memcore_core::talks::{Ai, Start, Talk};
@@ -236,7 +236,9 @@ fn the_conversations_of_a_project_and_of_its_worktrees_are_listed_by_title_and_d
     fs::create_dir_all(codex.join("archived_sessions")).unwrap();
     fs::copy(codex.join("sessions/2026/12/31").join(format!("rollout-{}.jsonl", uid(9))), codex.join("archived_sessions").join(format!("rollout-{}.jsonl", uid(11)))).unwrap();
     // The Claude app knows one that was started in a terminal, archived or not, and has files of another kind.
-    p.app("local_1.json", &format!("{{\"sessionId\":\"local_1\",\"cliSessionId\":\"{}\",\"title\":\"From the app\",\"isArchived\":true}}", uid(4)));
+    p.app("local_1.json", &format!("{{\"sessionId\":\"local_1\",\"cliSessionId\":\"{}\",\"title\":\"From the app\",\"isArchived\":true,\"lastActivityAt\":9}}", uid(4)));
+    // Kept by a second account too, used before: the other one counts, as when it is opened.
+    p.app("local_3.json", &format!("{{\"sessionId\":\"local_3\",\"cliSessionId\":\"{}\",\"title\":\"Older account\",\"lastActivityAt\":3}}", uid(4)));
     p.app("local_2.json", "[\"a\",\"b\"]");
     // Files that are no transcript, and one that says nothing.
     let own = p.src.claude.join(project_slug(&d.to_string_lossy()));
@@ -256,8 +258,42 @@ fn the_conversations_of_a_project_and_of_its_worktrees_are_listed_by_title_and_d
         talk(Ai::Claude, 2, None, Start::Terminal, ""),
         talk(Ai::Claude, 1, Some("First"), Start::App, ""),
     ]);
+    assert_eq!(t.talks.iter().filter(|x| x.archived).map(|x| x.id.clone()).collect::<Vec<_>>(), [uid(4)], "the archived one is listed all the same, and says so");
     assert!(!t.more && !t.private && t.folder == d.to_string_lossy());
     assert!(!serde_json::to_string(&t).unwrap().contains(SAID));
+}
+
+#[test]
+fn the_date_is_the_one_of_what_was_last_said_not_the_one_of_the_file() {
+    let p = pc();
+    let (d, other) = (p.dir("Work/App"), p.dir("Work/Other"));
+    let now = now_ms();
+    let ago = |hours: i64| memcore_core::coord::docs::iso(now - hours * 3_600_000);
+    let said = |hours: i64| format!("{{\"type\":\"user\",\"timestamp\":\"{}\"}}", ago(hours));
+    let claude = |n: u32, dir: &Path, tail: String, minutes: u64| {
+        let dir = dir.to_string_lossy();
+        p.claude_raw(n, &dir, &format!("{{\"cwd\":{},\"entrypoint\":\"cli\"}}", serde_json::to_string(&dir).unwrap()), &tail, minutes);
+    };
+    // The file of the first was written in long after: the second is the latest one.
+    claude(1, &d, said(480) + "\n{\"type\":\"ai-title\",\"aiTitle\":\"Old\"}", 1);
+    claude(2, &d, said(48), 60);
+    // A last line of 200 KB, then one that says no date at all, and one that is still to come.
+    claude(3, &d, format!("{{\"timestamp\":\"{}\",\"picture\":\"{}\"}}", ago(72), "A".repeat(200 << 10)), 2);
+    claude(4, &d, String::new(), 24 * 60 * 4);
+    claude(5, &d, said(-72), 24 * 60 * 5);
+    claude(6, &other, said(120), 0);
+    // A thread of Codex: its file says an older date than what is in it.
+    p.codex(7, &d, "Codex Desktop", "\"vscode\"", 24 * 60 * 9);
+    let thread = p.src.codex.as_ref().unwrap().join("sessions/2026/12/31").join(format!("rollout-{}.jsonl", uid(7)));
+    let text = fs::read_to_string(&thread).unwrap() + &said(1) + "\n";
+    put(&thread, &text, 24 * 60 * 9);
+
+    let t = p.talks(&d);
+    let hours: Vec<_> = t.talks.iter().map(|t| (t.id.clone(), (now - t.last_ms + 1_800_000) / 3_600_000)).collect();
+    assert_eq!(hours, [(uid(7), 1), (uid(2), 48), (uid(3), 72), (uid(4), 96), (uid(5), 120), (uid(1), 480)]);
+    let got = p.projects(serde_json::json!([]));
+    assert_eq!(names(&got), ["App", "Other"], "the one whose file was written last is not the latest");
+    assert_eq!(got.projects.iter().map(|p| (now - p.last_ms.unwrap() + 1_800_000) / 3_600_000).collect::<Vec<_>>(), [1, 120]);
 }
 
 #[test]
@@ -544,8 +580,8 @@ fn door() -> FakeDoor {
 fn tile(key: &str, dir: &Path) -> Made {
     Made { key: key.into(), id: "atlas-001".into(), folder: dir.to_string_lossy().into_owned(), ..Made::default() }
 }
-const YES: Result<Opened, &str> = Ok(Opened { filled: true });
-const PASTE: Result<Opened, &str> = Ok(Opened { filled: false });
+const YES: Result<Opened, &str> = Ok(Opened { filled: true, archived: false });
+const PASTE: Result<Opened, &str> = Ok(Opened { filled: false, archived: false });
 
 #[test]
 fn a_new_conversation_is_opened_with_the_message_in_it() {
@@ -613,6 +649,35 @@ fn only_a_conversation_of_the_folder_of_the_tile_is_opened() {
     let f = p.fence(&private, &[]);
     assert_eq!(open_at(&made, &f, &p.src, &w, "k", "Claude", &uid(1), ""), Err("private"));
     assert_eq!(open_at(&made, &f, &p.src, &w, "k", "Claude", "", "x"), YES);
+}
+
+#[test]
+fn a_tile_says_that_its_conversation_is_archived() {
+    let p = pc();
+    let (d, mine) = (p.dir("Work/App"), p.dir("Work/Mine"));
+    p.claude(1, &d, "claude-desktop", "x", 9);
+    p.claude(2, &d, "claude-desktop", "x", 8);
+    let app = |n: u32, archived: bool| p.app(&format!("{n}.json"), &format!("{{\"sessionId\":\"local_{n}\",\"cliSessionId\":\"{}\",\"isArchived\":{archived}}}", uid(n)));
+    app(1, true);
+    app(2, false);
+    let of = |key: &str, dir: &Path, talk: Value| Made { draft: serde_json::json!({ "talk": talk }), ..tile(key, dir) };
+    let claude = |n: u32| serde_json::json!({ "ai": "Claude", "id": uid(n) });
+    let made = [
+        of("one", &d, claude(1)), of("two", &d, claude(2)), of("unknown", &d, claude(3)), of("private", &mine, claude(1)), of("forbidden", &denied_dir(&p.e), claude(1)), of("gone", &d.join("nowhere"), claude(1)),
+        of("codex", &d, serde_json::json!({ "ai": "Codex", "id": uid(1) })), of("new", &d, serde_json::json!({ "ai": "Claude", "id": "" })), tile("none", &d),
+    ];
+    let c = p.coord(serde_json::json!([cfg("Mine", &mine, true)]));
+    let f = p.fence(&c, &[]);
+    let says = |key: &str| archived_at(&made, &f, &p.src.app, key);
+    for (key, want) in [("one", Ok(true)), ("two", Ok(false)), ("unknown", Ok(false)), ("private", Ok(false)), ("codex", Ok(false)), ("new", Ok(false)), ("none", Ok(false)), ("forbidden", Err("failed")), ("gone", Err("missing")), ("other", Err("gone"))] {
+        assert_eq!(says(key), want, "{key}");
+    }
+    // Opening it says so too, as it is at that moment.
+    let w = door();
+    let go = |n: u32| open_at(&made, &f, &p.src, &w, "one", "Claude", &uid(n), "");
+    assert_eq!((go(1), go(2)), (Ok(Opened { filled: false, archived: true }), PASTE));
+    app(1, false);
+    assert_eq!((go(1), says("one")), (PASTE, Ok(false)), "taken out of the archived ones since");
 }
 
 #[test]

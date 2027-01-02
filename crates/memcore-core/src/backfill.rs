@@ -65,7 +65,7 @@ struct Input {
 }
 
 /// ISO-8601 UTC (`2026-12-15T01:02:03.456Z`) to ms since epoch.
-fn parse_ts(s: &str) -> Option<i64> {
+pub(crate) fn parse_ts(s: &str) -> Option<i64> {
     let (date, time) = s.split_once('T')?;
     let mut d = date.split('-');
     let y: i64 = d.next()?.parse().ok()?;

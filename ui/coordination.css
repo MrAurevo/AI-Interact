@@ -248,7 +248,8 @@ html[data-theme="soft"] .cb-dialog { background: #1a1f29; }
 .cb-go-row b, .cb-go-picked b { font-weight: 600; } .cb-go-when { white-space: nowrap; }
 .cb-go-talk > span { min-width: 0; } .cb-go-title { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; }
 .cb-go-title b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; font-weight: 600; }
-.cb-go-title em { font-style: normal; font-size: 12px; padding: 0 7px; border-radius: 99px; border: 1px solid color-mix(in srgb, var(--cyan, #00e5ff) 50%, transparent); color: var(--cyan, #00e5ff); white-space: nowrap; }
+.cb-go-title em, .cb-talk em { font-style: normal; font-size: 12px; padding: 0 7px; border-radius: 99px; border: 1px solid color-mix(in srgb, var(--cyan, #00e5ff) 50%, transparent); color: var(--cyan, #00e5ff); white-space: nowrap; }
+.cb-go-title em.is-archived, .cb-talk em { border-color: color-mix(in srgb, currentColor 40%, transparent); color: var(--muted); }
 .cb-go-title em.is-busy { border-color: color-mix(in srgb, var(--cb-warn, #e8c14a) 50%, transparent); color: var(--cb-warn, #e8c14a); }
 .cb-go-banner { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; justify-content: space-between; border: 1px solid color-mix(in srgb, var(--cyan, #00e5ff) 50%, transparent); border-radius: 9px; padding: 9px 12px; }
 .cb-go-now .cb-hint { margin: 0; }
@@ -311,7 +312,7 @@ html[data-theme="soft"] .cb-dialog { background: #1a1f29; }
 .cb-msg > div { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
 .cb-msg code { white-space: pre-wrap; font-variant-ligatures: none; }
 .cb-msg > .cb-btnrow { justify-content: flex-start; }
-.cb-talk { margin: 0; font-weight: 600; }
+.cb-talk { margin: 0; font-weight: 600; display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; } .cb-talk span { min-width: 0; overflow-wrap: anywhere; } .cb-talk em { font-weight: 400; }
 .cb-msg > .cb-opened { display: grid; gap: 6px; justify-content: stretch; border-left: 3px solid var(--cb-ok); padding: 2px 0 2px 10px; } .cb-msg > .cb-opened.is-bad { border-left-color: var(--cb-bad); }
 .cb-opened p { margin: 0; display: grid; grid-template-columns: 14px minmax(0, 1fr); gap: 7px; } .cb-opened p .cb-ic { margin-top: 2px; } .cb-opened .cb-ic { color: var(--cb-ok); } .cb-opened.is-bad p .cb-ic { color: var(--cb-bad); }
 .cb-prompt code { max-height: 260px; overflow: auto; } .cb-prompt.is-now { border-color: color-mix(in srgb, var(--cyan) 45%, transparent); }

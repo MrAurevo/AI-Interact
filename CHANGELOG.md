@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.3.1
+
+- **Archived conversations**: one that is archived in the Claude app is now marked "archived" in the list and on the card. Claude opens it with no
+  place to write in, so the card tells you to click "Unarchive" there, then to paste the message. It can still be picked and suggested.
+- Fixed: the date of a conversation is now the one of what was last said in it. The app used the date of the file, which also changes when
+  nothing was said: an old conversation could come first and be suggested in place of the latest one. The list of projects is corrected too.
+- Fixed: a task written "To do" in the table of a coordination was not understood, and its card then showed no progress bar.
+
 ## 2.3.0
 
 Go on with a project where you left it, instead of starting again from nothing, and keep the same team for the mission that follows.

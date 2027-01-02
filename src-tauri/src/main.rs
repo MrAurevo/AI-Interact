@@ -154,6 +154,7 @@ fn main() {
             coord::talks::list_coordination_projects,
             coord::talks::list_coordination_talks,
             coord::talks::open_coordination_talk,
+            coord::talks::is_coordination_talk_archived,
             coord::talks::coordination_talk_command,
             coord::papers::write_coordination_resume,
             coord::papers::list_coordination_papers,

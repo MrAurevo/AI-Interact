@@ -672,6 +672,7 @@ export function createCoordinationView(host, { api, t, now = Date.now, faceKey =
     items[to].focus();
   });
 
+  const back = () => board.lookAgain();
   function start() {
     if (open) return;
     open = true; host.hidden = false; snap = null;   // what was read before leaving is not shown as new
@@ -679,10 +680,12 @@ export function createCoordinationView(host, { api, t, now = Date.now, faceKey =
     pull(true);
     timer = setInterval(() => { if (!busy) pull(true); }, REFRESH_MS);
     tick = setInterval(tickTexts, 1000);
+    window.addEventListener('focus', back);
+    back();
   }
   function stop() {
     if (!open) return;
-    open = false; clearInterval(timer); clearInterval(tick); timer = tick = 0;
+    open = false; window.removeEventListener('focus', back); clearInterval(timer); clearInterval(tick); timer = tick = 0;
     api.get(false).catch(() => {});
     for (const c of cards.values()) c.face?.dispose();
     cards.clear(); lastSig = ''; body.replaceChildren();

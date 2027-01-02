@@ -687,7 +687,7 @@ fn one(id: String, m: &Mark, alone: bool, docs: &[(String, String)], main: &[&st
                     let who: Vec<Who> = w::split_flat(&col(r, "owner")).iter().filter_map(|n| team.doer(n, |t, n| { let k = key_of(n); t.list.iter().position(|m| m.key == k) })).collect();
                     let (owners, agents) = team.owners(&who);
                     let raw = col(r, "state");
-                    let state = w::lot_state(&raw);
+                    let state = w::row_state(&raw);
                     let c = |k: &str| pr.clean_path(&col(r, k).replace('`', ""));
                     let weight = col(r, "weight").replace(',', ".").trim().parse::<f64>().ok().filter(|x| *x > 0.0 && *x <= 1000.0).map(|x| (x * 100.0).round() as u32).filter(|x| *x > 0);
                     lots.push(Lot { id: c("lot"), owners, agents, result: c("result"), files: c("files"), depends: c("depends"), check: c("check"), phase: c("phase"), state,
@@ -1177,6 +1177,7 @@ mod tests {
         // The documents name who takes part, what they do, their agents and the level: they win.
         let c = read("Niveau : simple\n\n| Lot | Responsable | État |\n|---|---|---|\n| 1 | Claude (dev) | en cours |\n| 2 | Claude (painter) | en cours |\n| 3 | Gemini | à faire |\n");
         assert_eq!((team(&c), c.level), (vec!["Claude*: Pictures [dev painter]".to_string(), "Gemini: - []".into()], Some("simple")));
+        assert_eq!(c.progress, Some(Progress { done: 0, total: 3, percent: 0, weighted: false }), "a task to do does not hide the bar");
         // One AI alone for every task is a team as well.
         assert_eq!(team(&read("| Lot | Responsable | État |\n|---|---|---|\n| 1 | Claude | en cours |\n")), ["Claude*: Pictures [dev tests]"]);
     }

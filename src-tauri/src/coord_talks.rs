@@ -28,6 +28,9 @@ const MAX_FILES: usize = 4_000;
 const CLAUDE_HEAD: [u64; 3] = [16 << 10, 64 << 10, 256 << 10];
 const CODEX_HEAD: [u64; 3] = [64 << 10, 256 << 10, 1 << 20];
 const TAIL: u64 = 64 << 10;
+/// What is read at the end of one for its date: a last line may hold a whole picture.
+const LAST: [u64; 2] = [TAIL, 1 << 20];
+const DAY_MS: i64 = 86_400_000;
 const MAX_INDEX: u64 = 8 << 20;
 /// Files read at the same time: the first look at them is mostly spent waiting for each one to open.
 const READERS: usize = 6;
@@ -64,6 +67,8 @@ pub struct Talks {
 pub struct Opened {
     /// The message is in the conversation already: it only has to be sent.
     pub filled: bool,
+    /// It is archived in the Claude app: it has to be taken out of there before anything can be written in it.
+    pub archived: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -185,6 +190,11 @@ fn at_end(path: &Path, size: u64) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
+/// When something was last said in this transcript, else the date of its file. One that is still to come is not believed.
+fn said_at(path: &Path, file_ms: i64) -> i64 {
+    LAST.iter().find_map(|size| talks::last_said(&at_end(path, *size)?)).filter(|ms| *ms <= now_ms() + DAY_MS).unwrap_or(file_ms)
+}
+
 /// The folders and the files of a folder, links left out.
 fn inside(dir: &Path) -> impl Iterator<Item = (Metadata, PathBuf, String)> {
     fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| {
@@ -229,7 +239,14 @@ impl<'a> AppFiles<'a> {
         let read = || {
             let (files, mut time) = (crate::control::app_files(self.roots).collect::<Vec<_>>(), Patience::new(self.end));
             let all = at_once(&files, &mut time, |p| talks::app_talk(&fs::read_to_string(p).ok()?));
-            (all.into_iter().flatten().map(|a| (a.cli_session_id.clone(), a)).collect(), time.more)
+            let mut kept: HashMap<String, AppTalk> = HashMap::new();
+            // Kept by two accounts: the one used last, as when it is opened (`control::app_place`).
+            for a in all.into_iter().flatten() {
+                if kept.get(&a.cli_session_id).is_none_or(|k| a.used() > k.used()) {
+                    kept.insert(a.cli_session_id.clone(), a);
+                }
+            }
+            (kept, time.more)
         };
         self.all.get_or_init(read).0.get(id)
     }
@@ -246,6 +263,8 @@ struct Head {
     others: Vec<String>,
     /// `None`: started by a program.
     from: Option<Start>,
+    /// When something was last said in it.
+    ms: i64,
 }
 
 /// Its start says it all, unless it was carried on from another folder: then its end does, and then the Claude app. One whose start names
@@ -269,7 +288,8 @@ fn claude_head(t: &Transcript, app: &AppFiles) -> Option<Head> {
         all.extend(app.get(&t.id).and_then(|a| a.cwd.clone()));
     }
     let cwd = all.remove(mine(&all)?);
-    Some(Head { cwd, others: all, from: talks::claude_start(entry.as_deref()) })
+    let from = talks::claude_start(entry.as_deref());
+    Some(Head { cwd, others: all, ms: from.map_or(t.ms, |_| said_at(&t.path, t.ms)), from })
 }
 
 /// The threads of Codex, the latest first: `sessions/2026/12/31/rollout-….jsonl`. The archived ones are kept elsewhere.
@@ -291,11 +311,13 @@ fn rollouts(codex: &Path) -> Vec<(i64, PathBuf)> {
     out
 }
 
-fn codex_head(path: &Path) -> Option<CodexHead> {
-    at_start(path, &CODEX_HEAD, &mut |b, last| {
+/// With the date of what was last said in it.
+fn codex_head(path: &Path, file_ms: i64) -> Option<(CodexHead, i64)> {
+    let head = at_start(path, &CODEX_HEAD, &mut |b, last| {
         let end = b.iter().position(|c| *c == b'\n').or(last.then_some(b.len()))?;
         Some(talks::codex_head(&b[..end]))
-    })?
+    })??;
+    Some((head, said_at(path, file_ms)))
 }
 
 /// Ends a look that takes too long, or that has too much to go through: what was found is given, and it is said that there is more.
@@ -348,14 +370,14 @@ pub(super) fn projects_at(f: &Fence, set: &[ProjectCfg], src: &Sources, end: Ins
         *at = (*at).max(ms);
     };
     let files = transcripts(&src.claude, None);
-    for (t, h) in files.iter().zip(at_once(&files, &mut time, |t| claude_head(t, &app))) {
+    for h in at_once(&files, &mut time, |t| claude_head(t, &app)) {
         if let Some(h) = h.filter(|h| h.from.is_some() && !hidden.has(&h.cwd) && !hidden.any(&h.others)) {
-            note(talks::owner_of(&h.cwd).0, Some(t.ms));
+            note(talks::owner_of(&h.cwd).0, Some(h.ms));
         }
     }
-    for ((ms, _), h) in threads.iter().zip(at_once(&threads, &mut later, |(_, path)| codex_head(path))) {
-        if let Some(h) = h.filter(|h| !hidden.has(&h.cwd)) {
-            note(talks::owner_of(&h.cwd).0, Some(*ms));
+    for h in at_once(&threads, &mut later, |(ms, path)| codex_head(path, *ms)) {
+        if let Some((h, ms)) = h.filter(|(h, _)| !hidden.has(&h.cwd)) {
+            note(talks::owner_of(&h.cwd).0, Some(ms));
         }
     }
     set.iter().filter(|p| !p.private).for_each(|p| note(&p.path, None));
@@ -453,23 +475,23 @@ fn gather(folder: &Path, f: &Fence, src: &Sources, app: &AppFiles, only: Option<
         }
         for (t, h) in heads {
             if let (Some(sub), Some(from), false) = (sub_of(&h.cwd), h.from, hidden.any(&h.others)) {
-                out.push(Found { talk: Talk { ai: Ai::Claude, id: t.id, title: None, last_ms: t.ms, from, sub, busy: false }, cwd: h.cwd, file: t.path });
+                out.push(Found { talk: Talk { ai: Ai::Claude, id: t.id, title: None, last_ms: h.ms, from, sub, busy: false, archived: false }, cwd: h.cwd, file: t.path });
             }
         }
     }
     // The name of its file ends with its identifier.
     let named = |file: &Path| only.is_some_and(|o| file.file_stem().is_some_and(|n| n.to_string_lossy().ends_with(o.1)));
-    let heads = at_once(&threads, &mut later, |(_, file)| {
-        let head = codex_head(file);
+    let heads = at_once(&threads, &mut later, |(ms, file)| {
+        let head = codex_head(file, *ms);
         if head.is_none() && named(file) {
             unread(file);
         }
         head
     });
-    for ((ms, file), h) in threads.into_iter().zip(heads) {
-        let Some(h) = h.filter(|h| only.is_none_or(|o| o.1 == h.id)) else { continue };
+    for ((_, file), h) in threads.into_iter().zip(heads) {
+        let Some((h, ms)) = h.filter(|(h, _)| only.is_none_or(|o| o.1 == h.id)) else { continue };
         if let Some(sub) = sub_of(&h.cwd) {
-            out.push(Found { talk: Talk { ai: Ai::Codex, id: h.id, title: None, last_ms: ms, from: h.from, sub, busy: false }, cwd: h.cwd, file });
+            out.push(Found { talk: Talk { ai: Ai::Codex, id: h.id, title: None, last_ms: ms, from: h.from, sub, busy: false, archived: false }, cwd: h.cwd, file });
         }
     }
     out.sort_by_key(|x| Reverse(x.talk.last_ms));
@@ -503,8 +525,8 @@ pub(super) fn talks_at(f: &Fence, src: &Sources, path: &str, end: Instant) -> Re
         let title = match t.ai {
             Ai::Claude => {
                 let known = app.get(&t.id);
-                if known.is_some() {
-                    t.from = Start::App;
+                if let Some(a) = known {
+                    (t.from, t.archived) = (Start::App, a.archived());
                 }
                 own.or_else(|| known.and_then(|a| a.title.clone()))
             }
@@ -562,22 +584,31 @@ pub(super) fn open_at(made: &[Made], f: &Fence, src: &Sources, door: &dyn Door, 
         }
         let folder = at.to_string_lossy();
         if talks::message_link(ai, &folder, text).is_some_and(|l| door.open(&l)) {
-            return Ok(Opened { filled: true });
+            return Ok(Opened { filled: true, archived: false });
         }
-        return if door.open(&talks::folder_link(ai, &folder)) { Ok(Opened { filled: false }) } else { Err("failed") };
+        return if door.open(&talks::folder_link(ai, &folder)) { Ok(Opened { filled: false, archived: false }) } else { Err("failed") };
     }
     let dir = find_again(f, src, &at, ai, id, Instant::now() + LOOK_TIME)?;
     if !door.answers(ai.scheme()) {
         return Err("no_app");
     }
-    let link = match ai {
-        Ai::Codex => talks::thread_link(id),
-        Ai::Claude => crate::control::app_link(&src.app, id).ok(),
+    let place = match ai {
+        // The archived ones of Codex are kept elsewhere: they are not found again.
+        Ai::Codex => talks::thread_link(id).map(|l| (l, false)),
+        Ai::Claude => crate::control::app_place(&src.app, id),
     };
-    match link {
-        Some(l) => if door.open(&l) { Ok(Opened { filled: false }) } else { Err("failed") },
-        None => if door.hand_over(&at, &dir, id) { Ok(Opened { filled: false }) } else { Err("not_in_app") },
+    match place {
+        Some((l, archived)) => if door.open(&l) { Ok(Opened { filled: false, archived }) } else { Err("failed") },
+        None => if door.hand_over(&at, &dir, id) { Ok(Opened { filled: false, archived: false }) } else { Err("not_in_app") },
     }
+}
+
+/// Whether the conversation this tile goes on with is archived in the Claude app, whose files are `app`. Of a private project, always no.
+pub(super) fn archived_at(made: &[Made], f: &Fence, app: &[PathBuf], key: &str) -> Result<bool, &'static str> {
+    let at = comps(&folder_of(made, f, key)?);
+    let talk = made.iter().find(|m| m.key == key).map(|m| &m.draft["talk"]).filter(|t| t["ai"] == "Claude" && !f.is_private(&at));
+    let id = talk.and_then(|t| t["id"].as_str()).filter(|i| talks::is_session_id(i));
+    Ok(id.and_then(|i| crate::control::app_place(app, i)).is_some_and(|p| p.1))
 }
 
 /// The line that goes on with it in a terminal. `program`: where the program of an AI is, never in this project.
@@ -733,6 +764,17 @@ pub async fn open_coordination_talk(app: tauri::AppHandle, coord: tauri::State<'
         let f = c.fence(&c.settings_of_now(), &[]);
         let made = c.0.made().list.clone();
         open_at(&made, &f, &Sources::now(&c.0.live), &Desktop(app), &key, &ai, &id.unwrap_or_default(), &text.unwrap_or_default())
+    })
+    .await
+}
+
+/// Whether the conversation of this tile is archived now: the page says so before it is opened. Yes or no, and nothing else.
+#[tauri::command]
+pub async fn is_coordination_talk_archived(coord: tauri::State<'_, Coord>, key: String) -> Result<bool, String> {
+    let c = coord.inner().clone();
+    apart(move || {
+        let made = c.0.made().list.clone();
+        archived_at(&made, &c.fence(&c.settings_of_now(), &[]), &crate::control::roots_now(), &key)
     })
     .await
 }
