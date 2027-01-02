@@ -1,5 +1,29 @@
 # Changelog
 
+## 2.4.0
+
+Follow a job that is already under way: nothing to create, nothing to send, and the AI does not stop.
+
+- **Team found at work**: when Claude or Codex conversations work together, the Coordination view offers to **Follow** them or **Ignore** them.
+  Ignoring a team ignores that one: a new group is offered again.
+  The card shows each role, what it is doing and its steps, such as 3/5. The bar is the steps of the one who leads, for the current request.
+- **Follow** also adds the team's folder to your projects, so the tracking file written there is read. Private and forbidden folders are never
+  added, and **Stop following** removes no project.
+- **Your way**: choose who leads, rename a role, add or remove a conversation of the project, or stop following.
+- **Three optional prompts** beside the card, to copy while the AI works: a bar for the whole mission, bring another AI in, where it stands.
+- **One card for what follows**: a newer mission of the same project, with the same letters, a higher number and the same team, is shown on the
+  same card, even while the older one is not finished, once both have started.
+- **Open the conversation from a card**: one button opens the conversation of the orchestrator in Claude or Codex. When the app is not sure
+  which it is, you choose it once from a short list.
+- **Identifiers of several words**: `SHOP-APP-08` or `AB2-01` are now understood, and their lines are no longer listed as not understood.
+  The project is also found from its name, and a project letter the settings refuse is now said under its field instead of disappearing.
+- Fixed: "The project of this mission is not recognised" when two projects share the same letters: the project is now taken from what the other
+  missions with those letters declare, when they agree.
+- **What is read**: names of sessions, numbers of steps, states and dates. Never the text of a step, a message or a prompt.
+- **Limits**: a conversation without a list of steps has no bar. The Codex bar comes from its list of steps and could not be tried on a real
+  conversation. Gemini and Antigravity are not detected by themselves in this version: they are followed through a tracking file you add with
+  "Start a coordination".
+
 ## 2.3.1
 
 - **Archived conversations**: one that is archived in the Claude app is now marked "archived" in the list and on the card. Claude opens it with no

@@ -93,6 +93,17 @@ fn a_number_is_never_given_twice() {
 }
 
 #[test]
+fn the_number_of_an_identifier_of_several_or_long_words_counts() {
+    let e = env();
+    let c = on(&e);
+    let p = folder(&e, "atlas");
+    for (dir, next) in [("KIT-HUB-12", "atlas-013"), ("WORKSHOP-31 B", "atlas-032"), ("KIT2-40", "atlas-041")] {
+        put(p.join("AI-Coordination").join(dir).join("MISSION.md"), "x");
+        assert_eq!(c.create(ask(&p, &[])).unwrap().id, next);
+    }
+}
+
+#[test]
 fn two_projects_with_the_same_folder_name_are_told_apart() {
     let e = env();
     let c = on(&e);
@@ -122,9 +133,14 @@ fn the_name_written_wins_over_the_letters() {
     let t = |id: &str, more: &str| format!("<!-- mission id=\"{id}\" status=\"in_progress\" owner=\"claude\" title=\"T\" updated=\"2026-12-26T10:00+01:00\"{more} -->\n| Lot | Responsable | État |\n|---|---|---|\n| 1 | Codex | En cours |\n");
     put(e.root.join("a/MISSION.md"), &t("HUB-1", " project=\"Second\""));
     put(e.root.join("b/MISSION.md"), &t("HUB-2", ""));
-    let s = look(&c);
-    let got: Vec<_> = s.body.folders.iter().map(|f| (f.info.id.as_str(), f.project.as_deref())).collect();
-    assert_eq!(got, [("HUB-1", Some("second")), ("HUB-2", None)], "not known is better than wrong");
+    let got = || {
+        let mut all: Vec<_> = look(&c).body.folders.iter().map(|f| (f.info.id.clone(), f.project.clone())).collect();
+        all.sort();
+        all.into_iter().map(|x| x.1.unwrap_or_default()).collect::<Vec<_>>()
+    };
+    assert_eq!(got(), ["second", "second"], "the letters are the ones of both: the mission beside it tells");
+    put(e.root.join("d/MISSION.md"), &t("HUB-3", " project=\"First\""));
+    assert_eq!(got(), ["second", "", "first"], "not known is better than wrong");
 }
 
 #[test]

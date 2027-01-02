@@ -3,7 +3,7 @@ use super::privacy::Privacy;
 use super::words;
 use super::{Disagreement, Mission, Origin, ProjectCfg, Side, F};
 use regex::Regex;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 pub const STATUSES: [&str; 9] =
@@ -47,9 +47,10 @@ fn re_attr() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| Regex::new(r#"([A-Za-z_]+)="([^"]*)""#).unwrap())
 }
-fn re_base() -> &'static Regex {
-    static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"^[A-Z]{2,6}-\d{1,4}(?:\.\d{1,2})?").unwrap())
+/// The identifier a bullet or a heading begins with, without its part, and what follows it. `known`: see `known_letters`.
+fn base_at_start<'a>(text: &'a str, known: &HashSet<String>) -> Option<(&'a str, &'a str)> {
+    let n = words::base_of(&words::id_at_start(text, known)?).len();
+    Some(text.split_at(n))
 }
 
 /// `2027-01-12T08:30:00Z` for an instant in ms.
@@ -236,14 +237,12 @@ fn header_parts(header: &str, owner_name: &str) -> (Vec<char>, Option<String>, b
 }
 
 /// `ATL-10 A/B/C | Preparing the package`: the missions a heading is about, and its text. No text without a separator.
-fn heading_parts<'a>(text: &'a str, owner_name: &str) -> (Vec<String>, &'a str) {
-    let Some(base) = re_base().find(text) else { return (Vec::new(), "") };
-    let after = &text[base.end()..];
+fn heading_parts<'a>(text: &'a str, owner_name: &str, known: &HashSet<String>) -> (Vec<String>, &'a str) {
+    let Some((b, after)) = base_at_start(text, known) else { return (Vec::new(), "") };
     let (head, title) = ['|', '—', '–', ':'].iter().filter_map(|c| after.split_once(*c)).min_by_key(|(h, _)| h.len()).unwrap_or((after, ""));
     let (letters, _, only_parts) = header_parts(head, owner_name);
-    let b = base.as_str();
     if !only_parts {
-        return (words::id_at_start(text).into_iter().collect(), "");
+        return (words::id_at_start(text, known).into_iter().collect(), "");
     }
     (if letters.is_empty() { vec![b.to_string()] } else { letters.iter().map(|l| format!("{b} {l}")).collect() }, title.trim())
 }
@@ -259,12 +258,21 @@ fn push_acc<'a>(order: &mut Vec<String>, map: &'a mut HashMap<String, Acc>, id: 
     map.get_mut(id)
 }
 
+/// The letters of the projects in the settings, and those of the identifiers that the lines of the missions give. Nothing is guessed there: they
+/// may be any words.
+fn known_letters(docs: &[&DocIn], cfg: &DocsCfg) -> HashSet<String> {
+    let lines = docs.iter().flat_map(|d| d.text.split('\n')).filter(|l| l.trim_start().starts_with("<!--"));
+    let given = lines.filter_map(|l| mission_line(words::bound(l), "", cfg, &mut 0)?.ok()).filter_map(|(id, _)| words::letters(&id).map(String::from));
+    given.chain(cfg.projects.iter().flat_map(|p| p.prefixes.iter().cloned())).collect()
+}
+
 pub fn parse(docs: &[DocIn], cfg: &DocsCfg) -> Parsed {
     let mut sorted: Vec<&DocIn> = docs.iter().collect();
     sorted.sort_by_key(|d| ORDER.iter().position(|n| n.eq_ignore_ascii_case(d.name)).unwrap_or(ORDER.len()));
     let (mut order, mut map): (Vec<String>, HashMap<String, Acc>) = (Vec::new(), HashMap::new());
     let mut skipped = 0usize;
     let mut seen: Vec<(String, String, bool, String)> = Vec::new(); // installed sentences, kept only for missions that exist
+    let known = known_letters(&sorted, cfg);
     for d in sorted {
         let full = FULL.iter().any(|n| n.eq_ignore_ascii_case(d.name));
         let is_tasks = d.name.eq_ignore_ascii_case("TASKS.md");
@@ -292,7 +300,7 @@ pub fn parse(docs: &[DocIn], cfg: &DocsCfg) -> Parsed {
             if heading {
                 let text = line.trim_start_matches('#').trim();
                 let level = line.len() - line.trim_start_matches('#').len();
-                let (ids, title) = heading_parts(text, &cfg.owner_name);
+                let (ids, title) = heading_parts(text, &cfg.owner_name, &known);
                 for id in ids {
                     if let Some(a) = push_acc(&mut order, &mut map, &id, &src) {
                         if !title.is_empty() && a.heading.as_ref().map_or(true, |h| level < h.0) {
@@ -304,14 +312,14 @@ pub fn parse(docs: &[DocIn], cfg: &DocsCfg) -> Parsed {
             if !full && !heading {
                 continue;
             }
-            for (id, yes) in words::installed(line) {
+            for (id, yes) in words::installed(line, &known) {
                 seen.push((id, d.name.to_string(), yes, src.clone()));
             }
             if is_tasks {
                 let t = line.trim_start();
                 if let Some(rest) = t.strip_prefix("- ") {
                     let indent = line.len() - t.len();
-                    bullet(rest, indent, &src, &mut parent, cfg, &mut order, &mut map, &mut skipped);
+                    bullet(rest, indent, &src, &mut parent, cfg, &known, &mut order, &mut map, &mut skipped);
                 }
             }
         }
@@ -337,15 +345,13 @@ fn bullet(
     src: &str,
     parent: &mut Option<String>,
     cfg: &DocsCfg,
+    known: &HashSet<String>,
     order: &mut Vec<String>,
     map: &mut HashMap<String, Acc>,
     skipped: &mut usize,
 ) {
     let rest = rest.trim_start();
-    let (base, after) = match re_base().find(rest) {
-        Some(m) => (Some(m.as_str().to_string()), &rest[m.end()..]),
-        None => (None, rest),
-    };
+    let (base, after) = base_at_start(rest, known).map_or((None, rest), |(b, after)| (Some(b.to_string()), after));
     let (header, text) = match after.split_once('|') {
         Some((h, t)) => (h, t),
         None if base.is_some() => ("", after),
@@ -383,6 +389,19 @@ fn bullet(
             a.bullet = Some(Bullet { owner: owner.clone(), text: text.trim().to_string(), src: src.to_string() });
         }
     }
+}
+
+/// Letters that several projects have: the missions whose line names their project say which one, and so do the folders beside them (`named`:
+/// an identifier, and its project). Worked out again each time, for the missions that name none: the others may say something else by now.
+/// Gives what was found, for the folders that name none either.
+pub fn share_letters(missions: &mut [Mission], projects: &[ProjectCfg], named: &[(String, String)]) -> HashMap<String, String> {
+    let declared = |m: &Mission| m.project.as_ref().is_some_and(|f| f.origin == Origin::Declared);
+    let said = missions.iter().filter(|m| declared(m)).filter_map(|m| Some((m.id.as_str(), m.project.as_ref()?.value.as_str())));
+    let shared = super::made::shared_letters(projects, said.chain(named.iter().map(|(id, p)| (id.as_str(), p.as_str()))));
+    for m in missions.iter_mut().filter(|m| !declared(m) && super::made::project_of(projects, &m.id, None).is_none()) {
+        m.project = super::made::shared_by(&shared, projects, &m.id).map(|p| F::new(p.clone(), Origin::Deduced, m.status.source.clone()));
+    }
+    shared
 }
 
 /// The project whose name or prefix the mission id carries, when exactly one has it: worked out, never declared.

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { KINDS, cite as citeIn, composeHandoff as compose, defaultKind, drafts, flat as flatIn, ownerNote } from '../../ui/coordination/handoff.js';
+import { mayBePrivate } from '../../ui/coordination/model.js';
 import { EN, frameOf } from '../../ui/coordination/frame-en.js';
 import { FR } from '../../ui/coordination/frame-fr.js';
 import { F, docs, mission, reservation, snapshot } from './coordination-fixture.mjs';
@@ -132,6 +133,21 @@ const NONE = 'Aucune réservation identifiée dans cette sélection. Vérifier L
 test('a reservation is told with the project it is in, for this mission or for all', () => {
   const text = textOf([reservation('r', { mission: 'ATL-5', include: ['src/a.rs', 'ui/\u200Bb.js'] }), reservation('g', { include: ['docs/'] })]);
   assert.deepEqual(linesOf(text, 'Projet Atlas'), ['- Projet Atlas, réservé à Claude : « src/a.rs », « ui/b.js » pour cette mission ; « docs/ » (LOCKS.json)']);
+});
+
+test('an identifier of several words is one, as the simple ones; what only looks like one is not', () => {
+  const head = (id) => composeHandoff({ kind: 'c2x', mission: mission(id), snap: snapshot(), note: '' }).split('\n')[0].split(' | ')[0];
+  for (const id of ['SHOP-APP-08', 'AI2-01', 'GARDENING-BOOK-12', 'SHOP-APP-10.2 A', 'ATL-5', 'HUB-10.2 A', 'my-project-004']) assert.equal(head(id), `TRANSMISSION ${id}`);
+  const none = head('not one');
+  for (const id of ['SHOP-APP', 'SHOP--APP-08', '-APP-08', 'SHOP-APP-08 push', 'Shop-APP-08', 'A-5', '2AI-01', 'HUB-2-01', `${'LONG-'.repeat(9)}08`]) assert.equal(head(id), none, id);
+  assert.match(textOf([reservation('b', { mission: 'SHOP-APP-08', owner: 'codex', include: ['src/'] })]), /« src\/ » pour SHOP-APP-08 \(LOCKS\.json\)$/m);
+});
+
+test('a private project is known by its letters in an identifier of several words too', () => {
+  const snap = snapshot(), secret = (prefixes) => ({ ...snap, config: { ...snap.config, projects: [...openConfig().projects, { id: 'hush', label: 'Hush', path: 'D:\\Hush', prefixes, private: true }] } });
+  const is = (id, ...prefixes) => mayBePrivate(mission(id), secret(prefixes));
+  assert.deepEqual([is('SHOP-APP-08', 'SHOP'), is('SHOP-APP-08', 'SHOP-APP'), is('ATL-5', 'ATL'), is('AI2-01', 'AI2'), is('hush-004')], [true, true, true, true, true]);
+  assert.deepEqual([is('SHOP-APP-08', 'APP'), is('SHOP-APP-08', 'SHO'), is('SHOP-WEB-08', 'SHOP-APP'), is('ATLAS-5', 'ATL'), is('AI2-01', 'AI'), is('ATL-5')], [false, false, false, false, false, false]);
 });
 
 test('two projects with the same folder: only the one of the mission is given', () => {

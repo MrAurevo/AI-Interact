@@ -10,25 +10,25 @@ use std::cell::RefCell;
 
 const SAID: &str = "never leaves this file";
 
-fn uid(n: u32) -> String {
+pub(super) fn uid(n: u32) -> String {
     format!("{n:08x}-1111-4222-8333-444455556666")
 }
 fn soon() -> Instant {
     Instant::now() + Duration::from_secs(60)
 }
 /// A file of `minutes` ago.
-fn put(p: &Path, text: &str, minutes: u64) {
+pub(super) fn put(p: &Path, text: &str, minutes: u64) {
     fs::create_dir_all(p.parent().unwrap()).unwrap();
     fs::write(p, text).unwrap();
     let at = std::time::SystemTime::now() - Duration::from_secs(minutes * 60);
     File::options().write(true).open(p).unwrap().set_modified(at).unwrap();
 }
 
-struct Pc {
-    e: Env,
-    src: Sources,
+pub(super) struct Pc {
+    pub e: Env,
+    pub src: Sources,
 }
-fn pc() -> Pc {
+pub(super) fn pc() -> Pc {
     let e = env();
     let at = |n: &str| e.tmp.path().join(n);
     fs::create_dir_all(at("temp")).unwrap();
@@ -36,30 +36,30 @@ fn pc() -> Pc {
     Pc { e, src }
 }
 impl Pc {
-    fn dir(&self, name: &str) -> PathBuf {
+    pub fn dir(&self, name: &str) -> PathBuf {
         let d = name.split('/').fold(self.e.tmp.path().to_path_buf(), |d, n| d.join(n));
         fs::create_dir_all(&d).unwrap();
         d
     }
-    fn claude_raw(&self, n: u32, dir: &str, head: &str, tail: &str, minutes: u64) {
+    pub fn claude_raw(&self, n: u32, dir: &str, head: &str, tail: &str, minutes: u64) {
         let text = format!("{{\"type\":\"queue-operation\"}}\n{head}\n{{\"type\":\"user\",\"message\":\"{SAID}\"}}\n{tail}\n");
         put(&self.src.claude.join(project_slug(dir)).join(format!("{}.jsonl", uid(n))), &text, minutes);
     }
-    fn claude(&self, n: u32, dir: &Path, entry: &str, title: &str, minutes: u64) {
+    pub fn claude(&self, n: u32, dir: &Path, entry: &str, title: &str, minutes: u64) {
         let (dir, json) = (dir.to_string_lossy(), serde_json::to_string(&dir.to_string_lossy()).unwrap());
         let tail = if title.is_empty() { String::new() } else { format!("{{\"type\":\"ai-title\",\"aiTitle\":\"{title}\"}}") };
         self.claude_raw(n, &dir, &format!("{{\"cwd\":{json},\"entrypoint\":\"{entry}\"}}"), &tail, minutes);
     }
-    fn codex(&self, n: u32, dir: &Path, by: &str, source: &str, minutes: u64) {
+    pub fn codex(&self, n: u32, dir: &Path, by: &str, source: &str, minutes: u64) {
         let json = serde_json::to_string(&dir.to_string_lossy()).unwrap();
         let head = format!("{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{}\",\"cwd\":{json},\"originator\":\"{by}\",\"source\":{source},\"base_instructions\":\"{}\"}}}}\n{SAID}\n", uid(n), "x".repeat(70_000));
         put(&self.src.codex.as_ref().unwrap().join("sessions").join("2026").join("12").join("31").join(format!("rollout-{}.jsonl", uid(n))), &head, minutes);
     }
-    fn app(&self, name: &str, text: &str) {
+    pub fn app(&self, name: &str, text: &str) {
         put(&self.src.app[0].join("acc").join("org").join(name), text, 0);
     }
     /// A coordinator with the forbidden folder of the tests, and these projects.
-    fn coord(&self, projects: Value) -> Coord {
+    pub fn coord(&self, projects: Value) -> Coord {
         let mut s = settings(&self.e);
         s["projects"] = projects;
         coord(&self.e, s)
@@ -77,7 +77,7 @@ impl Pc {
         talks_at(&self.fence(&self.coord(serde_json::json!([])), &[]), &self.src, &dir.to_string_lossy(), soon()).unwrap()
     }
 }
-fn cfg(label: &str, path: &Path, private: bool) -> Value {
+pub(super) fn cfg(label: &str, path: &Path, private: bool) -> Value {
     serde_json::json!({ "label": label, "path": path.to_string_lossy(), "prefixes": [], "private": private })
 }
 fn names(p: &Projects) -> Vec<&str> {
@@ -554,12 +554,12 @@ fn sixty_conversations_at_most_and_the_same_one_once() {
 
 // ---------------------------------------------------------------- opening
 
-struct FakeDoor {
-    apps: Vec<&'static str>,
+pub(super) struct FakeDoor {
+    pub apps: Vec<&'static str>,
     /// Links up to this length are accepted.
-    longest: usize,
-    resumes: bool,
-    did: RefCell<Vec<String>>,
+    pub longest: usize,
+    pub resumes: bool,
+    pub did: RefCell<Vec<String>>,
 }
 impl Door for FakeDoor {
     fn answers(&self, scheme: &str) -> bool {
@@ -574,7 +574,7 @@ impl Door for FakeDoor {
         self.resumes
     }
 }
-fn door() -> FakeDoor {
+pub(super) fn door() -> FakeDoor {
     FakeDoor { apps: vec!["claude", "codex"], longest: usize::MAX, resumes: true, did: RefCell::default() }
 }
 fn tile(key: &str, dir: &Path) -> Made {

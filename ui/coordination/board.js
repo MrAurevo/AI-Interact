@@ -4,14 +4,17 @@
 // conversation the message is for, in the app of its AI: the owner still sends it. Two windows act on the folder,
 // on the owner's click too (care-dialog.js): a new takeover document, and the Recycle Bin once the mission is closed.
 import { FACES, mountFace } from '../faces/catalog.js';
-import { FILTERS, LEVELS, STATES, TONE, aisOf, asSaid, cardsOf, commonDocs, doersOf, figures, hasForm, heirOf, historyOf, idOf, isDue, kindOf, messagesOf, outsideFor, pick, presenceOf, shielded } from './board-model.js';
+import { FILTERS, LEVELS, STATES, TONE, aisOf, asSaid, cardsOf, commonDocs, doersOf, everyCard, figures, hasForm, heirOf, historyOf, idOf, isDue, kindOf, messagesOf, outsideFor, own as ownOrBefore, pick, presenceOf, shielded } from './board-model.js';
 import { LISTS, alertsOf, cardOf, countAlerts, inList, sentenceOf } from './alerts-model.js';
 import { openDoc, openOutside } from './doc-dialog.js';
 import { openResume, openTidy } from './care-dialog.js';
 import { canResume, closeMessage, closingOf } from './resume.js';
 import { fromKept, promptOf } from './create.js';
+import { createLivePart } from './live-part.js';
+import { LIVE_TABS, hasTalk, shownMates } from './live-model.js';
 import { nextMessage } from './next.js';
 import { talkOf } from './start.js';
+import { createTalkPart } from './talk-part.js';
 import { h, icon } from './dom.js';
 import { visibleAlerts } from './model.js';
 
@@ -65,9 +68,14 @@ export function createBoard(v) {
   let front = null;                // the card whose detail is shown
   let last = null;                 // the card that was selected: the mission that follows takes its place, selection included
 
+  let within = null;               // the mission that is a line in the selected card, when its detail is the one shown
+  let known = new Set();           // the cards of the last drawing: the one of a mission file that just appeared takes the place of its team
+
   const redraw = () => v.redraw();
   const nameOf = (c) => (c.private ? t('coord.privateProject') : c.projectName || tb('noProject'));
-  const stateChip = (s) => h('span', { cls: `cb-st${TONE[s] ? ` is-${TONE[s]}` : ''}`, text: tb(`st.${STATES.includes(s) ? s : 'unknown'}`) });
+  /** At rest is said of a team found at work only: no document has that word. */
+  const stateText = (s) => (s === 'rest' ? t('coord.tm.rest') : tb(`st.${STATES.includes(s) ? s : 'unknown'}`));
+  const stateChip = (s) => h('span', { cls: `cb-st${TONE[s] ? ` is-${TONE[s]}` : ''}`, text: stateText(s) });
   const when = (ms) => (ms ? tb('updated', { when: v.when(ms) }) : tb('noDate'));
   const setFilter = (change) => { Object.assign(filter, change); shown = PAGE; redraw(); };
 
@@ -106,18 +114,19 @@ export function createBoard(v) {
 
   function progressText(c) {
     if (c.progress) return `${c.progress.percent} %`;
+    if (c.live) return '';
     return c.closed || c.settled || c.state === 'ready' ? '' : tb(c.state === 'doing' || c.state === 'accepted' ? 'running' : 'noProgress');
   }
   function flags(c) {
     const out = [];
-    if (c.after) out.push(['', followsText(c)]);
+    if (c.after && !(c.before ?? []).some((x) => x.id === c.after)) out.push(['', followsText(c)]);
     if (c.waits && c.state !== 'decision') out.push(['own', tb('flag.decision')]);
     if (c.stuck && c.state !== 'blocked') out.push(['bad', tb('flag.blocked')]);
     if (!c.closed && c.toCheck) out.push(['', tb('flag.reports', { n: c.toCheck })]);
     if (c.toClose && !c.closed && !c.settled) out.push(['warn', tb('flag.toClose')]);
     if (c.state === 'unknown') out.push(['warn', tb('flag.unknown')]);
     if (c.files.some((f) => !['ok', 'more', 'empty'].includes(f.state))) out.push(['warn', tb('flag.unread')]);
-    if (!c.project) out.push(['', tb('untracked')]);
+    if (!c.project && !c.live) out.push(['', tb('untracked')]);
     return out.length ? h('span', { cls: 'cb-flags' }, out.map(([k, text]) => h('span', { cls: k ? `is-${k}` : '', text }))) : null;
   }
   /** The agents of an AI, in short under its line: with what each one has done of its tasks, once the documents say it. */
@@ -149,25 +158,37 @@ export function createBoard(v) {
     return h('div', { cls: 'cb-cardfoot', attrs: { role: 'group', 'aria-label': `${nameOf(c)}, ${idOf(c)}` } }, h('span', { text }),
       h('div', { cls: 'cb-btnrow' }, ask ? settleButton(c, 'wait', 'card', true) : nextCopy(c, 'card', false), settleButton(c, 'close', 'card')));
   }
+  /** A mission that is ending, in the card of the one that goes on with the same team: it opens its own detail. */
+  function beforeLine(c, x) {
+    const { done, total } = x.progress ?? {}, id = idOf(x), on = within === x.key && sel === c.key;
+    return h('button', { cls: `cb-cardfoot cb-before${on ? ' is-on' : ''}`, attrs: { type: 'button', 'aria-pressed': String(on) }, dataset: { fk: `before-${x.key}` }, on: { click: () => choose(x.key) } },
+      h('span', { text: total ? t('coord.tm.ending', { id, done, all: total }) : t('coord.tm.endingOnly', { id }) }), x.waits ? stateChip('decision') : null, x.stuck ? stateChip('blocked') : null, icon('on'));
+  }
   function card(c, on) {
-    const under = foot(c), body = cardBody(c, on);
-    return under ? h('div', { cls: `cb-cardbox${on ? ' is-selected' : ''}${c.settled === 'ask' ? ' is-ask' : ''}` }, body, under) : body;
+    const under = [...(c.before ?? []).map((x) => beforeLine(c, x)), foot(c)].filter(Boolean), body = cardBody(c, on);
+    return under.length ? h('div', { cls: `cb-cardbox${on ? ' is-selected' : ''}${c.settled === 'ask' ? ' is-ask' : ''}${ownOrBefore(c, 'waits') ? ' is-owner' : ''}` }, body, under) : body;
   }
   function cardBody(c, on) {
-    const pct = progressText(c), lots = c.progress?.total ? tb('lots', { n: c.progress.done, all: c.progress.total }) : null;
-    return h('button', { cls: `cb-card${c.waits ? ' is-owner' : ''}${on ? ' is-selected' : ''}`, dataset: { fk: `card-${c.key}` },
-      attrs: { type: 'button', 'aria-pressed': String(on), 'aria-label': [nameOf(c), c.title, tb(`st.${c.state}`), pct, lots, c.after && followsText(c)].filter(Boolean).join(', ') }, on: { click: () => choose(c.key) } },
+    const pct = progressText(c), lots = c.progress?.total ? (c.live ? `${t('coord.tm.steps')} · ${c.progress.done}/${c.progress.total}` : tb('lots', { n: c.progress.done, all: c.progress.total })) : null;
+    return h('button', { cls: `cb-card${ownOrBefore(c, 'waits') ? ' is-owner' : ''}${on ? ' is-selected' : ''}`, dataset: { fk: `card-${c.key}` },
+      attrs: { type: 'button', 'aria-pressed': String(on), 'aria-label': [nameOf(c), c.title, stateText(c.state), pct, lots, c.after && followsText(c)].filter(Boolean).join(', ') }, on: { click: () => choose(c.key) } },
       h('span', { cls: 'cb-card-head' }, h('b', { text: nameOf(c) }), h('span', { cls: 'cb-muted cb-card-title', text: c.title ?? '' }), h('span', { cls: `cb-pct${c.progress ? '' : ' is-none'}`, text: pct })),
       c.progress ? h('span', { cls: 'cb-track' }, h('i', { attrs: { style: `width:${Math.max(0, Math.min(100, c.progress.percent))}%` } })) : null,
-      h('span', { cls: 'cb-muted cb-card-sub' }, stateChip(c.state), h('span', { text: [c.level && tb(`lv.${c.level}`), idOf(c), lots].filter(Boolean).join(' · ') }), h('span', { dataset: c.state === 'ready' ? {} : { when: c.updatedMs ?? '' }, text: c.state === 'ready' ? tb('toGive', { name: leadOf(c) }) : when(c.updatedMs) })),
-      c.members.length ? h('span', { cls: 'cb-team' }, c.members.flatMap((m) => [h('span', { cls: 'cb-mate' }, portrait(m.name), h('b', { text: m.name }),
+      h('span', { cls: 'cb-muted cb-card-sub' }, stateChip(c.state), c.live && !lots ? null : h('span', { text: [c.level && tb(`lv.${c.level}`), idOf(c), lots].filter(Boolean).join(' · ') }), h('span', { dataset: c.state === 'ready' ? {} : { when: c.updatedMs ?? '' }, text: c.state === 'ready' ? tb('toGive', { name: leadOf(c) }) : when(c.updatedMs) })),
+      c.live ? mates(c) : c.members.length ? h('span', { cls: 'cb-team' }, c.members.flatMap((m) => [h('span', { cls: 'cb-mate' }, portrait(m.name), h('b', { text: m.name }),
         h('span', { cls: 'cb-muted', text: [m.lead && tb('lead'), m.role && !(m.lead && SAYS_LEAD.test(m.role.trim())) ? m.role : null].filter(Boolean).join(', ') }), c.state === 'ready' || c.state === 'next' || m.from === 'app' || m.state === 'ready' ? null : stateChip(m.state)), crew(c, m)])) : null,
       flags(c));
+  }
+  /** The members of a team found at work: each one has the name of its job, its AI, and its own steps when it has a list. */
+  function mates(c) {
+    const list = shownMates(c.members);
+    return h('span', { cls: 'cb-team' }, list.map((m) => h('span', { cls: 'cb-mate is-live' }, portrait(m.ai || m.name), h('b', { text: m.name, attrs: { title: m.name } }), h('span', { cls: 'cb-muted', text: [m.ai, m.lead && tb('lead')].filter(Boolean).join(', ') }),
+      h('span', { cls: 'cb-steps', text: m.total ? `${m.done}/${m.total}` : '' }), stateChip(m.state))), c.members.length > list.length ? h('span', { cls: 'cb-muted cb-matesmore', text: tb('moreAgents', { n: c.members.length - list.length }) }) : null);
   }
   // ---- alerts
   const doc = (c, name, opener) => { dialog = openDoc({ t, api, toast, card: c, name, opener, onClose: () => { dialog = null; } }); };
   function alertRow(a, inCard = null) {
-    const c = inCard ?? cardOf(a, cards), s = sentenceOf(a, { name: v.person, state: (x) => tb(`st.${STATES.includes(x) ? x : 'unknown'}`) });
+    const c = inCard ?? cardOf(a, everyCard(cards)), s = sentenceOf(a, { name: v.person, state: (x) => tb(`st.${STATES.includes(x) ? x : 'unknown'}`) });
     const where = [c ? nameOf(c) : a.project ? v.projectLabel(a.project) : null, [a.mission, a.also].filter(Boolean).join(' + '), c?.title].filter(Boolean).join(' · ');
     const kind = a.info ? 'info' : a.sure ? 'sure' : 'maybe';
     return h('li', { cls: `cb-al is-${kind}` },
@@ -191,8 +212,8 @@ export function createBoard(v) {
   }
   function choose(key) {
     looked.clear();
-    sel = key; picked = true; tab = 'messages'; asking = null; redraw();
-    if (v.narrow()) v.focus('board-back');
+    sel = key; within = null; picked = true; tab = 'messages'; asking = null; redraw();
+    if (v.narrow()) v.focus(within ? 'before-back' : 'board-back');
   }
 
   // ---- detail
@@ -249,25 +270,34 @@ export function createBoard(v) {
   }
   /** The conversation is no longer there: the way out stands right under those words, and only there, even once the message was given. */
   const isGone = (c) => opened?.key === c.made.key && opened.bad === 'gone';
-  /** The conversation of a tile, and the button that opens it. Nothing for an AI whose conversations the app cannot open. */
-  function opener(c, text, due) {
+  /** The conversation of a tile, and the button that opens it. Nothing for an AI whose conversations the app cannot open. `up`: it is at the
+   *  top of the detail, and the message keeps its own Copy. */
+  function opener(c, text, due, up = false) {
     const talk = talkOf(fromKept(c.made.draft)), key = c.made.key;
     if (!talk) return null;
     const was = opened?.key === key && opened.talk === `${talk.ai}:${talk.id}` ? opened : null, title = talk.title, away = isArchived(c, talk);
     return [talk.id && !c.private ? h('p', { cls: 'cb-talk' }, h('span', { text: tb('talkIs', { title: title || t('coord.go.untitled') }) }), away ? h('em', { text: t('coord.go.archived') }) : null) : null,
-      h('div', { cls: 'cb-btnrow' }, btn(tb(talk.id ? 'openTalk' : 'openNew'), () => openFor(c, talk, text), { cls: due ? 'is-go' : '', ic: 'play', key: `talk-${key}`, attrs: { disabled: opening !== null, 'aria-busy': opening === key ? 'true' : null } }), copyButton(c, text, false)),
+      h('div', { cls: 'cb-btnrow' }, btn(tb(talk.id ? 'openTalk' : 'openNew'), () => openFor(c, talk, text), { cls: due ? 'is-go' : '', ic: 'play', key: `talk-${key}`, attrs: { disabled: opening !== null, 'aria-busy': opening === key ? 'true' : null } }), up ? null : copyButton(c, text, false)),
       was ? h('div', { cls: `cb-opened${was.bad ? ' is-bad' : ''}` }, h('p', {}, icon(was.bad ? 'warn' : 'check'), h('span', { text: was.text })), isGone(c) ? h('div', { cls: 'cb-btnrow' }, editButton(c)) : null,
         was.command ? [h('span', { cls: 'cb-hint', text: tb('command') }), h('code', { text: was.command, attrs: { tabindex: 0 } }), h('div', { cls: 'cb-btnrow' }, btn(tb('copyCommand'), () => copy(was.command), { key: `command-${key}` }))] : was.command === '' ? h('span', { cls: 'cb-hint', text: tb('noCommand') }) : null)
         : due ? h('p', { cls: 'cb-hint', text: tb(talk.id ? 'openTalkHint' : 'openNewHint', { name: talk.ai }) + (away ? ` ${tb('unarchive')}` : '') }) : null];
   }
   const copyButton = (c, text, main) => btn(tb('copyPrompt'), () => copy(text), { cls: main ? 'is-go' : '', key: `prompt-${c.made.key}`, attrs: { 'aria-label': tb('copyOf', { what: tb('prompt', { name: leadOf(c) }), name: idOf(c) }) } });
+  const promptFor = (c) => { const { ownerName = '', root = '' } = v.snap().config ?? {}; return promptOf(c.made, { ownerName, root, lang: v.lang() }); };
+  /** One button for the conversation, at the top of the detail. While the message of a tile is still to be given, it is the one that copies
+   *  it and opens the conversation it was written for; afterwards, the one that only opens. */
+  const isTile = (c) => !!c.made && hasForm(c.made) && !c.closed && !c.settled && !!talkOf(fromKept(c.made.draft)) && (isDue(c) || !hasTalk(c, v.snap()));
+  function talkTop(c) {
+    if (!isTile(c)) return talk.head(c);
+    return h('div', { cls: 'cb-tk' }, opener(c, promptFor(c), isDue(c), true));
+  }
   /** The whole message for the orchestrator, and what can be done with the coordination. `due`: nothing says yet that it was given. */
   function start(c, due, hint = 'promptHint') {
-    const { ownerName = '', root = '' } = v.snap().config ?? {}, text = promptOf(c.made, { ownerName, root, lang: v.lang() }), name = leadOf(c), open = opener(c, text, due);
+    const up = !c.folded, text = promptFor(c), name = leadOf(c), open = up ? null : opener(c, text, due);
     return h('div', { cls: `cb-msg cb-prompt${due ? ' is-now' : ''}` },
-      h('div', {}, h('b', { text: tb('prompt', { name }) }), open ? null : copyButton(c, text, due)),
+      h('div', {}, h('b', { text: tb('prompt', { name }) }), open ? null : copyButton(c, text, due && !isTile(c))),
       open,
-      due && (!open || hint !== 'promptHint') ? h('p', { cls: 'cb-hint', text: tb(hint, { name }) }) : null,
+      due && ((!open && !(up && isTile(c))) || hint !== 'promptHint') ? h('p', { cls: 'cb-hint', text: tb(hint, { name }) }) : null,
       h('code', { text: mask(c, text), attrs: { tabindex: 0 }, dataset: { scroll: `prompt-${c.made.key}` } }));
   }
   const editButton = (c) => btn(tb('edit'), () => v.editMade(c.made), { key: `edit-${c.made.key}` });
@@ -353,19 +383,31 @@ export function createBoard(v) {
     return h('ul', { cls: 'cb-plain cb-presence' }, ['here', 'elsewhere', 'none', 'unknown'].filter((k) => by.has(k)).map((k) => h('li', { cls: `is-${k}`, text: tb(`pr.${k}`, { list: [...new Set(by.get(k).map((m) => m.name))].join(', ') }) })));
   }
   const listOf = (names) => names.slice(0, 4).join(', ') + (names.length > 4 ? '…' : '');
+  /** Beside the card of a team found at work: no document, so none of what documents tell. */
+  function liveDetail(c) {
+    const at = LIVE_TABS.includes(tab) ? tab : LIVE_TABS[0], asks = c.members.filter((m) => m.state === 'decision');
+    const seg = (id) => btn(live.tabName(id), () => { tab = id; redraw(); }, { cls: at === id ? 'is-on' : '', key: `btab-${id}`, attrs: { role: 'tab', 'aria-selected': String(at === id) } });
+    return [back(c), h('header', {}, h('h2', { text: nameOf(c) }), c.title ? h('p', { cls: 'cb-muted', text: c.title }) : null), talk.head(c),
+      asks.length || c.state === 'decision' ? h('div', { cls: 'cb-ask is-own' }, h('b', { text: tb('yourCall') }), asks.length ? h('span', { text: asks.map((m) => m.name).join(', ') }) : null) : null,
+      h('div', { cls: 'cb-btnrow', attrs: { role: 'tablist' } }, LIVE_TABS.map(seg)), h('div', { cls: 'cb-tabbody', attrs: { role: 'tabpanel', 'aria-label': live.tabName(at) } }, live.body(c, at))];
+  }
+  const back = (c) => btn(t('coord.back'), () => { picked = false; redraw(); v.focus(`card-${c.key}`); }, { ic: 'back', cls: 'cb-back', key: 'board-back' });
   const mainDoc = (c) => ['TASKS.md', 'MISSION.md'].find((n) => !c.own && c.files.some((f) => f.name === n)) ?? (c.own && c.files.length ? listOf(commonDocs(c)) : 'TASKS.md');
-  function detail(c) {
+  /** Out of the detail of a mission that is ending, back to the one of its card. */
+  function leaveBefore() { const was = within; within = null; tab = 'messages'; asking = null; redraw(); v.focus(v.narrow() ? 'board-back' : `before-${was}`); }
+  function detail(c, host = null) {
     if (!c) return h('p', { cls: 'cb-hint', text: tb('pick') });
+    if (c.live) return liveDetail(c);
     const own = c.lots.filter((l) => !l.owners.length && (l.state === 'decision' || l.state === 'blocked') && !c.closed && !c.settled);
     // Its documents are gone while it waits: only the message is left to show.
-    const bare = c.state === 'next' && !c.docs && !c.mission, at = bare ? 'messages' : tab;
+    const bare = c.state === 'next' && !c.docs && !c.mission, shownTab = TABS.includes(tab) ? tab : TABS[0], at = bare ? 'messages' : shownTab;
     // What the two frames above and the reports tab already say is not said twice.
     const news = alertsOf(c, v.snap()).filter((a) => !a.seen && !a.info && !['decision', 'blocked', ...(c.settled ? ['close'] : [])].includes(a.kind));
     const asks = c.members.filter((m) => (m.state === 'decision' || m.state === 'blocked') && !c.closed && !c.settled);
-    const seg = (id) => btn(tb(`tab.${id}`), () => { tab = id; redraw(); }, { cls: tab === id ? 'is-on' : '', key: `btab-${id}`, attrs: { role: 'tab', 'aria-selected': String(tab === id) } });
-    return [btn(t('coord.back'), () => { picked = false; redraw(); v.focus(`card-${c.key}`); }, { ic: 'back', cls: 'cb-back', key: 'board-back' }),
+    const seg = (id) => btn(tb(`tab.${id}`), () => { tab = id; redraw(); }, { cls: shownTab === id ? 'is-on' : '', key: `btab-${id}`, attrs: { role: 'tab', 'aria-selected': String(shownTab === id) } });
+    return [host ? btn(t('coord.tm.backTo', { id: idOf(host) }), leaveBefore, { ic: 'back', cls: 'cb-beforeback', key: 'before-back' }) : back(c),
       h('header', {}, h('h2', { text: nameOf(c) }), h('p', { cls: 'cb-muted', text: [idOf(c), c.title].filter(Boolean).join(' · ') }), c.after ? h('p', { cls: 'cb-muted', text: followsText(c) }) : null),
-      settled(c),
+      talkTop(c), settled(c),
       c.state === 'decision' && !asks.length && !own.length ? h('div', { cls: 'cb-ask is-own' }, h('b', { text: tb('yourCall') }), h('span', { text: tb('yourCallHint') })) : null,
       asks.map((m) => h('div', { cls: `cb-ask is-${m.state === 'decision' ? 'own' : 'bad'}` }, h('b', { text: tb(m.state === 'decision' ? 'yourCall' : 'isBlocked', { name: m.name }) }), m.note ? h('span', { text: m.note }) : null,
         h('span', { cls: 'cb-muted', text: tb('saidBy', { name: m.name, doc: m.from === 'report' && m.report ? m.report : mainDoc(c) }) }))),
@@ -378,6 +420,10 @@ export function createBoard(v) {
       h('div', { cls: 'cb-tabbody', attrs: { role: bare ? null : 'tabpanel', 'aria-label': tb(`tab.${at}`) } }, { messages, lots, docs, history, closing }[at](at === 'messages' ? c : asSaid(c))),
       c.members.length ? [h('h3', { text: tb('presence') }), presence(c)] : null].flat();
   }
+
+  const talk = createTalkPart(v, { portrait });
+  const live = createLivePart(v, { portrait, stateChip, nameOf, copy, talk, free: () => [`card-${front}`, 'board-back', 'board-state'],
+    show: (key) => { sel = key; within = null; picked = false; tab = LIVE_TABS[0]; asking = null; listing = null; Object.assign(filter, { state: 'open', project: '', ai: '', level: '' }); shown = PAGE; } });
 
   return {
     /** Selects the card of a coordination that was just created, whatever was shown before. */
@@ -392,15 +438,21 @@ export function createBoard(v) {
     },
     screen() {
       cards = cardsOf(v.snap());
-      const at = want ? cards.find((c) => c.made?.key === want) : cards.some((c) => c.key === sel) ? null : selMade && cards.find((c) => c.made?.key === selMade);
+      const every = everyCard(cards), at = want ? every.find((c) => c.made?.key === want) : every.some((c) => c.key === sel) ? null : selMade && every.find((c) => c.made?.key === selMade);
       if (at) { sel = at.key; if (want) { picked = true; tab = 'messages'; } }
       want = null;
+      // The selected one is a line in the card of the mission that follows it: that card, with the detail that was asked for.
+      const host = cards.find((c) => c.before?.some((x) => x.key === sel));
+      if (host) { within = sel; sel = host.key; }
       const list = pick(cards, filter);
-      const heir = last && last.key === sel && !list.some((c) => c.key === sel) ? heirOf(last, list) : null;
+      const heir = last && last.key === sel && !list.some((c) => c.key === sel) ? (last.live ? list.find((c) => c.docs && !known.has(c.key) && last.project && c.project === last.project) : heirOf(last, list)) : null;
       if (heir) sel = heir.key;
+      known = new Set(cards.map((c) => c.key));
       const cur = list.find((c) => c.key === sel) ?? (v.narrow() ? null : list[0]) ?? null;
       front = cur?.key ?? null;
-      last = cur && cur.key === sel ? { key: cur.key, id: cur.id, project: cur.project } : cards.find((c) => c.key === sel) ?? null;
+      const old = cur && cur.key === sel ? cur.before?.find((x) => x.key === within) ?? null : null;
+      within = old?.key ?? null;
+      last = cur && cur.key === sel ? { key: cur.key, id: cur.id, project: cur.project, live: !!cur.live } : cards.find((c) => c.key === sel) ?? null;
       selMade = cards.find((c) => c.key === sel)?.made?.key ?? null;
       // Its card left the list: on a narrow screen the list shows, and no detail opens by itself later.
       if (cards.length && !list.some((c) => c.key === sel)) picked = false;
@@ -408,19 +460,19 @@ export function createBoard(v) {
       if (listing && !v.snap().alerts) listing = null;
       if (listing) return [notes(), strip(), alertsScreen()].filter(Boolean);
       const add = btn(tb('add'), () => v.addProject(null), { ic: 'plus', key: 'board-add' });
-      return [notes(), strip(), h('div', { cls: 'cb-btools' }, filters(), h('span', { cls: 'cb-grow' }), add),
+      return [notes(), onDetail ? null : live.lines(), strip(), h('div', { cls: 'cb-btools' }, filters(), h('span', { cls: 'cb-grow' }), add),
         h('div', { cls: `cb-board${onDetail ? ' is-detail' : ''}` },
           h('section', { cls: 'cb-scroll cb-cards', dataset: { scroll: 'board' }, attrs: { 'aria-label': tb('title') } },
             list.length ? list.slice(0, shown).map((c) => card(c, c === cur)) : h('p', { cls: 'cb-hint', text: tb(cards.length ? 'noResult' : 'empty') }),
             list.length > shown ? btn(tb('more', { n: list.length - shown }), () => { shown += PAGE; redraw(); }, { key: 'board-more' }) : null),
-          h('aside', { cls: 'cb-scroll cb-bdetail', dataset: { scroll: 'board-detail' }, attrs: { 'aria-label': t('coord.detail') } }, detail(cur)))].filter(Boolean);
+          h('aside', { cls: 'cb-scroll cb-bdetail', dataset: { scroll: 'board-detail' }, attrs: { 'aria-label': t('coord.detail') } }, old ? detail(old, cur) : detail(cur)))].filter(Boolean);
     },
     /** The window is back in front: the conversation may have been taken out of the archived ones meanwhile. */
     lookAgain() { [...looked].forEach(([at, { key }]) => askArchived(at, key)); },
-    sig: () => JSON.stringify([filter, sel, tab, shown, picked, listing, asking, want, opening, opened, settling]),
-    place: () => ({ key: sel, tab, picked, listing, filter: { ...filter } }),
-    goBack(p) { sel = p.key ?? null; tab = TABS.includes(p.tab) ? p.tab : tab; picked = !!p.picked; listing = LISTS.includes(p.listing) ? p.listing : null; Object.assign(filter, p.filter); },
-    escape() { if (dialog) return true; if (listing) { listing = null; redraw(); v.focus('bkpi-alerts'); return true; } if (v.narrow() && picked) { picked = false; redraw(); return true; } return false; },
+    sig: () => JSON.stringify([filter, sel, tab, shown, picked, listing, asking, want, opening, opened, settling, within, live.sig(), talk.sig()]),
+    place: () => ({ key: within ?? sel, tab, picked, listing, filter: { ...filter } }),
+    goBack(p) { sel = p.key ?? null; tab = [...TABS, ...LIVE_TABS].includes(p.tab) ? p.tab : tab; picked = !!p.picked; listing = LISTS.includes(p.listing) ? p.listing : null; Object.assign(filter, p.filter); },
+    escape() { if (dialog) return true; if (within && !listing && (!v.narrow() || picked)) { leaveBefore(); return true; } if (listing) { listing = null; redraw(); v.focus('bkpi-alerts'); return true; } if (v.narrow() && picked) { picked = false; redraw(); return true; } return false; },
     close() { dialog?.close?.(); },
   };
 }

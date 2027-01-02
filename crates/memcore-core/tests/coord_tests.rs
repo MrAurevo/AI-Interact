@@ -3,7 +3,7 @@ use memcore_core::coord::docs::{self, parse_instant, DocIn, DocsCfg};
 use memcore_core::coord::locks::{self, holder};
 use memcore_core::coord::porcelain::{self, Kind};
 use memcore_core::coord::privacy::Privacy;
-use memcore_core::coord::{Origin, ProjectCfg};
+use memcore_core::coord::{Mission, Origin, ProjectCfg};
 use std::collections::{HashMap, HashSet};
 
 // ---------- privacy ----------
@@ -116,6 +116,35 @@ fn malformed_mission_lines_are_counted_not_guessed() {
     assert_eq!(p.skipped, 3);
     assert_eq!(p.missions.len(), 1);
     assert_eq!(p.missions[0].id, "ATL-4");
+}
+
+#[test]
+fn an_identifier_of_several_or_long_words_is_understood_where_a_line_gives_it() {
+    let line = |id: &str| format!("<!-- mission id=\"{id}\" status=\"in_progress\" updated=\"2027-01-10\" -->\n");
+    let tasks = [
+        &line("HUB-ATL-06"), &line("WORKSHOP-04"), &line("ATL-06"), "- HUB-ATL-06 | Codex | en cours.\n- WORKSHOP-04 A/B | Claude | en cours.\n  - C | Codex | prévu.\n",
+        "- PLATFORM-ATL-07 | Claude | terminé.\n- KIT-HUB-01 | Claude | prévu.\n# PLATFORM-ATL-07 : The long one\n# REPORT-ATL-09.md\n",
+    ].concat();
+    let codex = line("PLATFORM-ATL-07") + "ATL-06 relu.\n";
+    let progress = "- HUB-ATL-06 installé.\n- PLATFORM-ATL-07 : non installé.\n";
+    let p = docs::parse(&[DocIn { name: "TASKS.md", text: &tasks }, DocIn { name: "CODEX.md", text: &codex }, DocIn { name: "PROGRESS.md", text: progress }], &DocsCfg::new("Aurore", NOW));
+    let got: Vec<_> = p.missions.iter().map(|m| (m.id.as_str(), m.owner.as_ref().map(|o| o.value.as_str()), m.installed.as_ref().map(|i| i.value.as_str()))).collect();
+    let (codex, claude) = (Some("codex"), Some("claude"));
+    assert_eq!(got, [("HUB-ATL-06", None, Some("yes")), ("WORKSHOP-04", None, None), ("ATL-06", None, None), ("WORKSHOP-04 A", claude, None), ("WORKSHOP-04 B", claude, None), ("WORKSHOP-04 C", codex, None), ("PLATFORM-ATL-07", None, Some("no")), ("KIT-HUB-01", claude, None)]);
+    assert_eq!((p.skipped, p.missions[6].title.as_ref().map(|t| t.value.as_str())), (0, Some("The long one")));
+    // Nobody gives these: they are not missions.
+    let other = "- WORKSHOP-05 | Claude | en cours.\n- WINDOWS-11 | en cours.\n- KIT2-07 | Claude | en cours. Installé.\n# PLATFORM-ATL-08 : Title\n";
+    let p = parse_one(other);
+    assert_eq!((p.skipped, p.missions.len()), (3, 0));
+    // Letters with a digit: in a line, or anywhere once they are in the settings or in another line.
+    let p = parse_one(&line("KIT2-01"));
+    assert_eq!((p.skipped, p.missions[0].id.as_str()), (0, "KIT2-01"));
+    let ids = |p: docs::Parsed| (p.skipped, p.missions.iter().map(|m| (m.id.clone(), m.project.as_ref().map(|f| f.value.clone()), m.installed.is_some())).collect::<Vec<_>>());
+    let m = |id: &str, project: Option<&str>, installed: bool| (id.to_string(), project.map(String::from), installed);
+    assert_eq!(ids(parse_one(&(line("KIT2-01") + other))), (2, vec![m("KIT2-01", None, false), m("KIT2-07", None, true)]));
+    let mut cfg = DocsCfg::new("Aurore", NOW);
+    cfg.projects = vec![ProjectCfg { id: "kit".into(), label: "Kit".into(), prefixes: vec!["KIT2".into()], ..ProjectCfg::default() }];
+    assert_eq!(ids(docs::parse(&[DocIn { name: "TASKS.md", text: other }], &cfg)), (2, vec![m("KIT2-07", Some("kit"), true)]));
 }
 
 #[test]
@@ -771,6 +800,43 @@ fn a_project_is_named_by_its_id_before_any_label() {
     assert_eq!(of("Cadran"), "boussole", "its label, when no id answers");
     assert_eq!(of("Twin"), "Twin", "two projects answer: as written");
     assert_eq!(of("nowhere"), "nowhere");
+}
+
+#[test]
+fn letters_of_two_projects_follow_what_the_other_missions_say() {
+    let project = |id: &str, private: bool| ProjectCfg { id: id.into(), label: format!("The {id}"), path: String::new(), prefixes: vec!["HUB".into()], private };
+    let line = |id: &str, more: &str| format!("<!-- mission id=\"{id}\" status=\"ready\"{more} updated=\"2027-01-10\" -->\n");
+    let read = |private: bool, text: &str| {
+        let mut cfg = DocsCfg::new("Aurore", 1_800_000_000_000);
+        cfg.projects = vec![project("atlas", false), project("garden", private)];
+        (docs::parse(&[DocIn { name: "TASKS.md", text }], &cfg).missions, cfg.projects)
+    };
+    let get = |all: &[Mission], id: &str| all.iter().find(|m| m.id == id).unwrap_or_else(|| panic!("no {id}")).project.clone().map(|f| (f.value, f.origin));
+    let of = |private: bool, text: &str, id: &str| {
+        let (mut all, projects) = read(private, text);
+        docs::share_letters(&mut all, &projects, &[]);
+        get(&all, id)
+    };
+    let atlas = |o: Origin| Some(("atlas".to_string(), o));
+    // By its id or by its label; and a mission that is only a line of a list is helped as well.
+    let one = line("HUB-1", " project=\"The atlas\"") + &line("HUB-2", "") + &line("HUB-3", " project=\"atlas\"") + "- HUB-4 Claude | in progress.\n";
+    assert_eq!(of(false, &one, "HUB-1"), atlas(Origin::Declared));
+    assert_eq!(of(false, &one, "HUB-2"), atlas(Origin::Deduced), "worked out, never said to be declared");
+    assert_eq!(of(false, &one, "HUB-4"), atlas(Origin::Deduced));
+    assert_eq!(of(false, &(one.clone() + &line("HUB-9", " project=\"garden\"")), "HUB-2"), None, "two are declared");
+    assert_eq!(of(false, &line("HUB-2", ""), "HUB-2"), None, "none is declared");
+    assert_eq!(of(true, &one, "HUB-2"), None, "a private project has these letters too");
+    assert_eq!(of(true, &one, "HUB-1"), atlas(Origin::Declared));
+    // The folders beside them count as much as they do, for as long as they say it.
+    let (mut all, projects) = read(false, &one);
+    let named = |p: &str| [("HUB-5".to_string(), p.to_string())];
+    assert!(docs::share_letters(&mut all, &projects, &named("atlas")).get("HUB").is_some_and(|p| p == "atlas"));
+    assert_eq!(get(&all, "HUB-2"), atlas(Origin::Deduced));
+    assert!(docs::share_letters(&mut all, &projects, &named("garden")).is_empty());
+    assert_eq!((get(&all, "HUB-2"), get(&all, "HUB-4"), get(&all, "HUB-1")), (None, None, atlas(Origin::Declared)), "they do not agree any more");
+    let (mut all, projects) = read(false, &line("HUB-2", ""));
+    docs::share_letters(&mut all, &projects, &named("atlas"));
+    assert_eq!(get(&all, "HUB-2"), atlas(Origin::Deduced), "only a folder says it");
 }
 
 #[test]

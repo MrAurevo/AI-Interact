@@ -1,5 +1,6 @@
 // The cards of the Coordination view: one per mission, from the coordination folders, from the missions declared in the root, and from
 // what the button "Create" just prepared (`snap.made`), whose tile is there before any document is written.
+// A team found at work and followed has its card too (live-model.js).
 // Pure (no DOM), tested by tests/js/coordination-board.test.mjs. What the documents do not say stays unknown: no percentage, no
 // presence and no reading is ever supposed. A message is proposed only when the document it names was in the last listing.
 import { frameOf } from './frame-en.js';
@@ -7,6 +8,7 @@ import { groupOf, personOf, projectOf, topicOf, val } from './model.js';
 import { baseName, fileName } from './start.js';
 import { alertsOf } from './alerts-model.js';
 import { foldersOf } from './crew.js';
+import { liveCards } from './live-model.js';
 
 export const STATES = ['ready', 'next', 'decision', 'blocked', 'changes', 'doing', 'accepted', 'review', 'delivered', 'assigned', 'waiting', 'unknown', 'validated', 'closed', 'cancelled'];
 export const FILTERS = ['open', 'decision', 'reports', 'check', 'blocked', 'closed', 'all'];
@@ -24,6 +26,9 @@ export const join = (...parts) => parts.filter(Boolean).map((p, i) => (i ? Strin
 
 /** Which kind of AI a name is: `Claude 2` is a Claude. */
 export const kindOf = (name) => norm(name).split(/[\s-]+/)[0];
+
+/** What the name of a member says of its AI: in a team found at work the name is the one of its job. */
+const aiName = (m) => m.ai ?? m.name;
 
 /** Is a session of this kind of AI open in the project? It says nothing of which session, nor of what it read.
  *  here | elsewhere | none (the app follows this kind, and sees no session) | unknown (it cannot see this kind of AI) */
@@ -132,7 +137,29 @@ const stuck = (c) => !c.settled && !CLOSED.has(c.state) && (c.state === 'blocked
 const odd = (c) => !c.settled && !CLOSED.has(c.state) && (c.toClose || c.state === 'unknown');
 /** A mission that is finished stays open until the owner said what comes next. */
 const closed = (c) => (c.settled ? c.settled === 'close' : CLOSED.has(c.state));
-const RANK = (c) => (waits(c) ? 0 : c.state === 'ready' || c.settled === 'ask' ? 1 : stuck(c) ? 2 : closed(c) ? 5 : c.state === 'waiting' ? 4 : 3);
+const RANK = (c) => (own(c, 'waits') ? 0 : c.state === 'ready' || c.settled === 'ask' ? 1 : own(c, 'stuck') ? 2 : closed(c) ? 5 : c.state === 'waiting' || c.state === 'rest' ? 4 : 3);
+
+/** It is so of this mission, or of one it goes on with and that is not finished yet. */
+export const own = (c, what) => !!c[what] || (c.before ?? []).some((x) => x[what]);
+/** The cards, with those that are a line in the card of the mission that follows them. */
+export const everyCard = (cards) => cards.flatMap((c) => [c, ...(c.before ?? [])]);
+
+/** One card for a work that goes on: a mission still open is a line in the card of the one that follows it (`snap.continues`, said by the
+ *  engine: same project, same letters, same team). Both stay cards when the one that follows is not there, or when either is closed. */
+function goOn(cards, list) {
+  // A card made here keeps the key of its own (`c:`) for the engine until its documents are known there.
+  const at = (key) => cards.find((c) => c.key === key || (c.docs && c.docs === key)) ?? cards.find((c) => c.made && `c:${c.made.key}` === key), next = new Map();
+  for (const { key, by } of list ?? []) { const a = at(key), b = at(by); if (a && b && a !== b && !a.closed && !b.closed) next.set(a, b); }
+  const inside = new Map();
+  for (const c of next.keys()) {
+    const seen = new Set([c]);
+    let top = next.get(c);
+    while (next.has(top) && !seen.has(top)) { seen.add(top); top = next.get(top); }
+    // Some that would follow each other: nothing is hidden.
+    if (!seen.has(top)) inside.set(c, top);
+  }
+  return cards.filter((c) => !inside.has(c)).map((c) => { const before = cards.filter((x) => inside.get(x) === c); return before.length ? { ...c, before } : c; });
+}
 
 /** Every card, what waits for the owner first, then the newest. A mission that has its own folder is shown once, from there. */
 export function cardsOf(snap) {
@@ -147,31 +174,38 @@ export function cardsOf(snap) {
     // Started, then its documents were deleted: it is over, not "ready" again.
     else if (!m.found) all.push(ofMade(m, snap));
   }
+  all.push(...liveCards(snap));
   const settled = new Map((snap?.settled ?? []).map((s) => [s.key, s]));
   for (const s of settled.values()) if (s.choice === 'wait' && !all.some((c) => c.key === s.key)) all.push(ofKept(s, snap));
   // A report the owner said they looked at is no longer counted. Without alerts in the snapshot, the documents alone tell.
   const toCheck = (c) => (snap?.alerts && c.docs ? alertsOf(c, snap).filter((a) => a.kind === 'report' && !a.seen).length : c.toCheck);
   // One file may hold them all: the next mission then has the key of the last one, and what was said of that one is not about it.
   const saidOf = (c) => { const s = settled.get(c.key); return s?.id && c.id && norm(s.id) !== norm(c.id) ? undefined : s; };
-  return all.map((c) => settle({ ...c, toCheck: toCheck(c) }, saidOf(c))).map((c) => ({ ...c, waits: waits(c), stuck: stuck(c), odd: odd(c), closed: closed(c) }))
+  const told = all.map((c) => settle({ ...c, toCheck: toCheck(c) }, saidOf(c))).map((c) => ({ ...c, waits: waits(c), stuck: stuck(c), odd: odd(c), closed: closed(c) }));
+  return goOn(told, snap?.continues)
     .sort((a, b) => RANK(a) - RANK(b) || (b.updatedMs ?? 0) - (a.updatedMs ?? 0) || String(a.id).localeCompare(String(b.id), 'en', { numeric: true }));
 }
 
-const PASS = { open: (c) => !c.closed, decision: (c) => c.waits, reports: (c) => !c.closed && c.toCheck > 0, check: (c) => c.odd, blocked: (c) => c.stuck, closed: (c) => c.closed, all: () => true };
+const IS = { open: (c) => !c.closed, decision: (c) => c.waits, reports: (c) => !c.closed && c.toCheck > 0, check: (c) => c.odd, blocked: (c) => c.stuck, closed: (c) => c.closed, all: () => true };
+/** A card is shown for its mission, or for one that is ending in it. */
+const PASS = Object.fromEntries(Object.entries(IS).map(([k, is]) => [k, (c) => everyCard([c]).some(is)]));
 
 /** `project`: an id, or `?` for the projects that are not in the settings. `ai`: a kind of AI. */
-export const pick = (cards, { state = 'open', project = '', ai = '', level = '' } = {}) => cards.filter((c) => (PASS[state] ?? PASS.open)(c)
-  && (!project || (project === '?' ? !c.project : c.project === project)) && (!ai || c.members.some((m) => kindOf(m.name) === ai)) && (!level || c.level === level));
+export function pick(cards, { state = 'open', project = '', ai = '', level = '' } = {}) {
+  const fits = (c) => (IS[state] ?? IS.open)(c) && (!project || (project === '?' ? !c.project : c.project === project)) && (!ai || c.members.some((m) => kindOf(aiName(m)) === ai)) && (!level || c.level === level);
+  // One and the same mission has to fit: the level of one and the AI of another would show a card that has neither.
+  return cards.filter((c) => everyCard([c]).some(fits));
+}
 
 export const figures = (cards) => ({
-  decision: cards.filter(PASS.decision).length, reports: cards.filter((c) => !c.closed).reduce((n, c) => n + c.toCheck, 0), check: cards.filter(PASS.check).length,
+  decision: cards.filter(PASS.decision).length, reports: everyCard(cards).filter((c) => !c.closed).reduce((n, c) => n + c.toCheck, 0), check: cards.filter(PASS.check).length,
   blocked: cards.filter(PASS.blocked).length, open: cards.filter(PASS.open).length,
 });
 
 /** The kinds of AI named in the cards, for the filter: `[kind, name]`. */
 export function aisOf(cards) {
   const out = new Map();
-  for (const m of cards.flatMap((c) => c.members)) if (kindOf(m.name) && !out.has(kindOf(m.name))) out.set(kindOf(m.name), m.name.trim().split(/[\s-]+/)[0]);
+  for (const m of everyCard(cards).flatMap((c) => c.members)) { const name = aiName(m), kind = kindOf(name); if (kind && !out.has(kind)) out.set(kind, name.trim().split(/[\s-]+/)[0]); }
   return [...out].sort((a, b) => a[1].localeCompare(b[1]));
 }
 
@@ -273,11 +307,23 @@ export function foundIn(docs) {
   return ['secret', 'private', 'email', 'path'].filter((k) => out.has(k)).map((k) => out.get(k));
 }
 
+/** The letters of a project as typed in the settings, several with a space or a comma: words that start with a letter, joined by a
+ *  dash, short enough for a number to follow (an identifier has 40 characters at most). `refused`: the others, as they were typed. */
+export function readPrefixes(text) {
+  const prefixes = new Set(), refused = [];
+  for (const typed of String(text ?? '').split(/[\s,;]+/).filter(Boolean)) {
+    const p = typed.replace(/-+$/, '').toUpperCase();
+    if (p.length <= 35 && /^[A-Z][A-Z\d]+(-[A-Z][A-Z\d]+)*$/.test(p)) prefixes.add(p); else refused.push(typed);
+  }
+  return { prefixes: [...prefixes], refused };
+}
+
 /** A new line for the settings from a folder the owner picked, or null when it is already there. */
 export function newProject(path, card, config) {
   const clean = norm(String(path).replace(/[\\/]+$/, '').replace(/\//g, '\\'));
   if ((config?.projects ?? []).some((p) => norm(String(p.path).replace(/[\\/]+$/, '').replace(/\//g, '\\')) === clean)) return null;
-  const prefix = /^([A-Z]{2,6})-\d/.exec(card?.id ?? '')?.[1];
+  // Of several words, the first one.
+  const prefix = /^([A-Z][A-Z\d]+)(?:-[A-Z][A-Z\d]+)*-\d/.exec(card?.id ?? '')?.[1];
   const taken = (config?.projects ?? []).some((p) => (p.prefixes ?? []).includes(prefix));
   return { label: card?.projectName && card.projectName.length <= 60 ? card.projectName : baseName(path) || path, path, prefixes: prefix && !taken ? [prefix] : [], private: false };
 }

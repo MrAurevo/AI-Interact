@@ -1,7 +1,7 @@
 //! Coordination view, reader side: reads the coordination documents, crosses them with git and with the writes the
 //! agents announced, and gives one snapshot to the interface. This file is read-only: nothing here writes to a document
 //! or a repository (`coord_papers.rs` does, on the user's click only); the only files written are `<data>/coordination.json` (the user's settings) and `<data>/coordination-journal.json`
-//! (which alerts were told or looked at, and the states noticed: no text of a document).
+//! (which alerts were told or looked at, and the states noticed: no text of a document), and on a click `<data>/coordination-teams.json` (`coord_live.rs`).
 //! The pure logic (parsers, judge) is in `memcore_core::coord`. This module owns the disk, the clock and the thread.
 
 use crate::live::{log, now_ms, Live};
@@ -37,6 +37,8 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 pub mod crew;
 #[path = "coord_folders.rs"]
 pub mod folders;
+#[path = "coord_live.rs"]
+pub mod live_teams;
 #[path = "coord_look.rs"]
 pub mod look;
 #[path = "coord_made.rs"]
@@ -135,6 +137,13 @@ struct Body {
     /// What needs a look, and the changes noticed between two looks.
     alerts: Vec<Alert>,
     history: Vec<Event>,
+    /// The teams at work, with or without documents.
+    teams: Vec<live_teams::LiveTeam>,
+    /// The conversation behind each card that is not closed.
+    talks: Vec<live_teams::CardTalk>,
+    /// What the keys of the conversations stand for: it stays here.
+    #[serde(skip)]
+    goals: HashMap<String, live_teams::Goal>,
 }
 
 /// One alert for a notification. Of a private project, only that something happened.
@@ -165,6 +174,8 @@ pub struct Snapshot {
     pub made: Vec<Made>,
     /// The missions that are finished, with what their owner chose: wait for the next one, file it, or nothing yet.
     pub settled: Vec<next::Settled>,
+    /// The missions that are not over while another one goes on with their work and their team: one card for both.
+    pub continues: Vec<memcore_core::coord::next::Continued>,
     #[serde(flatten)]
     body: Body,
 }
@@ -175,10 +186,18 @@ fn clip(s: &str) -> String {
     s.trim().chars().take(MAX_TEXT).collect()
 }
 
-/// A prefix as the interface sends it ("ATL") or as written in a document ("atl-"): upper case, no trailing dash.
+/// A prefix as the interface sends it ("ATL") or as written in a document ("atl-"): upper case, no trailing dash. Any words an identifier may
+/// have before its number ("HUB-ATL", "KIT2").
 fn norm_prefix(p: &str) -> Option<String> {
     let t = p.trim().trim_end_matches('-').to_ascii_uppercase();
-    ((2..=6).contains(&t.len()) && t.chars().all(|c| c.is_ascii_uppercase())).then_some(t)
+    words::is_code(&format!("{t}-1000")).then_some(t)
+}
+
+/// Letters of a change that cannot be in front of a number: whoever typed them is told, nothing is dropped in silence.
+fn refused_letters(change: &Value) -> bool {
+    let projects = change.get("projects").and_then(Value::as_array).into_iter().flatten();
+    let mut sent = projects.filter_map(|p| p.get("prefixes")?.as_array()).flatten().filter_map(Value::as_str);
+    sent.any(|x| !x.trim().is_empty() && norm_prefix(x).is_none())
 }
 
 fn slug(s: &str) -> String {
@@ -678,8 +697,14 @@ struct Shared {
     journal: Mutex<Journal>,
     /// Changed under `set_lock` only.
     made: Mutex<Store>,
+    /// What the user chose for the teams at work; changed under `set_lock` only.
+    chosen: Mutex<live_teams::Chosen>,
+    /// Bumped with each of these choices.
+    teams_gen: AtomicU64,
     #[cfg(test)]
     probe: Mutex<Option<Probe>>,
+    #[cfg(test)]
+    places: Mutex<Option<talks::Sources>>,
 }
 
 /// Called at named points of a round: a test acts right there, without waiting for a lucky moment.
@@ -731,6 +756,7 @@ impl Shared {
             config: st.settings.clone(),
             made: self.made_list(&st.settings),
             settled: self.settled_list(&st.settings),
+            continues: self.continued_list(&body, &st.settings),
             body,
         }
     }
@@ -753,6 +779,19 @@ fn content_hash(body: &Body, status: &str, problem: Option<&str>, settings: &Set
         a.iter_mut().for_each(|d| {
             d.as_object_mut().map(|o| o.remove("lastMs"));
         });
+    }
+    for name in ["teams", "talks"] {
+        for t in v.get_mut(name).and_then(Value::as_array_mut).into_iter().flatten() {
+            t.as_object_mut().map(|o| o.remove("updatedMs"));
+            for one in ["lead", "talk"] {
+                t.get_mut(one).and_then(Value::as_object_mut).map(|o| o.remove("lastMs"));
+            }
+            for list in ["agents", "others"] {
+                t.get_mut(list).and_then(Value::as_array_mut).into_iter().flatten().for_each(|m| {
+                    m.as_object_mut().map(|o| o.remove("lastMs"));
+                });
+            }
+        }
     }
     let mut h = DefaultHasher::new();
     v.to_string().hash(&mut h);
@@ -779,6 +818,7 @@ impl Coord {
         let enabled = settings.enabled && !invalid;
         let journal = Mutex::new(load_journal(&data.join("coordination-journal.json")));
         let made = Mutex::new(made::load(&data.join("coordination-made.json")));
+        let chosen = Mutex::new(live_teams::load(&data.join("coordination-teams.json")));
         let sh = Arc::new(Shared {
             live,
             data,
@@ -805,8 +845,12 @@ impl Coord {
             set_lock: Mutex::new(()),
             journal,
             made,
+            chosen,
+            teams_gen: AtomicU64::new(0),
             #[cfg(test)]
             probe: Mutex::new(None),
+            #[cfg(test)]
+            places: Mutex::new(None),
         });
         let c = Coord(sh);
         if enabled {
@@ -824,7 +868,9 @@ impl Coord {
                 return;
             }
             st.running = true;
-            st.status = "starting";
+            if st.status != "ready" {
+                st.status = "starting"; // else what was read stays on the page until the first round: see `take`
+            }
             st.problem = None;
             st.force_full = true;
             sh.gen.load(Ordering::SeqCst)
@@ -964,6 +1010,9 @@ impl Coord {
 
     /// Changes the settings and gives the new snapshot; the error is a `problem` code.
     pub fn set(&self, change: Value) -> Result<Snapshot, String> {
+        if refused_letters(&change) {
+            return Err("prefix_refused".into());
+        }
         let _one = self.0.set_lock.lock().unwrap_or_else(|p| p.into_inner());
         let next = apply_change(&self.settings_now()?, &change).ok_or_else(|| "settings_invalid".to_string())?;
         self.apply(next, true)
@@ -1005,19 +1054,24 @@ impl Coord {
             check_config(&next).map_err(String::from)?; // told at once and not saved, rather than found out later
         }
         if next != cur {
-            save_settings(&sh.file(), &next).map_err(|e| {
-                log(&format!("coordination: settings not saved: {e}"));
-                "settings_invalid".to_string()
-            })?;
+            self.save(&next)?;
             sh.note_private(&cur); // told by the settings it was in, before a project leaves them
             sh.note_private(&next);
         }
-        self.take(next);
+        self.take(next, false);
         Ok(self.changed(false))
     }
 
-    /// Works with these settings from now on. Called with `set_lock` held.
-    fn take(&self, next: Settings) {
+    fn save(&self, s: &Settings) -> Result<(), String> {
+        save_settings(&self.0.file(), s).map_err(|e| {
+            log(&format!("coordination: settings not saved: {e}"));
+            "settings_invalid".to_string()
+        })
+    }
+
+    /// Works with these settings from now on. Called with `set_lock` held. `stays`: only a project that is not private was added to those in
+    /// use, so what the page shows may stay there until the first round with them.
+    fn take(&self, next: Settings, stays: bool) {
         let sh = &self.0;
         let now_on = next.enabled;
         {
@@ -1027,10 +1081,12 @@ impl Coord {
             if !now_on || next != st.settings || !st.running {
                 sh.gen.fetch_add(1, Ordering::SeqCst); // the thread and its git stop within a second
                 st.running = false;
-                st.status = "off";
-                st.problem = None;
-                st.body = Body::default();
-                st.last_full = 0;
+                if !stays || st.invalid {
+                    st.status = "off";
+                    st.problem = None;
+                    st.body = Body::default();
+                    st.last_full = 0;
+                }
             }
             st.invalid = false;
             st.settings = next;
@@ -1054,6 +1110,9 @@ impl Coord {
         if let Ok(s) = made::read(&sh.made_file()) {
             *sh.made() = s;
         }
+        if let Ok(c) = live_teams::read(&sh.teams_file()) {
+            *sh.teams() = c;
+        }
         let cur = sh.st().settings.clone();
         sh.mark_private(&cur); // as in `apply`, in memory only
         {
@@ -1065,7 +1124,7 @@ impl Coord {
         match load_settings(&sh.file()) {
             Some(s) => {
                 sh.mark_private(&s);
-                self.take(s);
+                self.take(s, false);
             }
             None => {
                 log("coordination: settings not read again: those in use stay");
@@ -1128,6 +1187,9 @@ struct Worker {
     lock_skipped: usize,
     projects: Vec<ProjectDto>,
     folders: Folders,
+    teams: live_teams::Watch,
+    /// The choices these teams were made with.
+    teams_gen: u64,
     /// A mission that is finished, or one that follows it, was noticed: the page is told even when nothing else changed.
     told: bool,
     changed_ok: bool,
@@ -1229,6 +1291,8 @@ impl Worker {
             lock_skipped: 0,
             projects: Vec::new(),
             folders: Folders::default(),
+            teams: live_teams::Watch::default(),
+            teams_gen: 0,
             told: false,
             changed_ok: false,
             done_full: false,
@@ -1312,6 +1376,7 @@ impl Worker {
             let stop = || sh.gen.load(Ordering::SeqCst) != gen;
             let (made, rows) = { let m = sh.made(); (next::with_links(&m), m.follow.rows.clone()) };
             folders.scan(now, &settings, &checked, &privacy, &projects, &made, open, &stop, &|| self.beat(gen));
+            folders.share_letters(&mut self.missions, &settings);
             // The list of the missions of the root, too, may never have been read.
             let blind = self.docs.iter().any(|(n, d)| *n != "LOCKS.json" && d.text.is_none() && matches!(d.state, "waiting" | "unreadable"));
             folders.places.iter_mut().filter(|p| p.project.is_none()).for_each(|p| p.unread |= blind);
@@ -1352,6 +1417,12 @@ impl Worker {
         if full {
             self.done_full = true;
         }
+        if open {
+            self.look_for_teams(now, &settings, &projects);
+            if self.stopped(gen) {
+                return Flow::Quit;
+            }
+        }
         let (changes, total) = self.engine.changes();
         if read {
             self.alert(gen, now, &settings, &privacy, &places, &changes);
@@ -1387,6 +1458,9 @@ impl Worker {
             places: self.folders.places.clone(),
             alerts: self.alerts.clone(),
             history: sh.journal().events.clone(),
+            teams: self.teams.list.clone(),
+            talks: self.teams.talks.clone(),
+            goals: self.teams.goals.clone(),
         };
         self.publish(gen, body, None, full);
         Flow::Go
@@ -1820,7 +1894,11 @@ impl Worker {
         st.heartbeat = st.heartbeat.max(self.time());
         st.status = status;
         st.problem = problem;
-        st.body = body;
+        let old = std::mem::replace(&mut st.body, body);
+        if self.sh.teams_gen.load(Ordering::SeqCst) != self.teams_gen && problem.is_none() {
+            // The user chose something for one of them while this round was reading: the next one knows.
+            (st.body.teams, st.body.talks, st.body.goals) = (old.teams, old.talks, old.goals);
+        }
         st.spots = self.folders.spots.clone();
         // A tile taken off while this round was reading does not come back.
         let kept: HashSet<String> = self.sh.made().list.iter().map(|m| m.key.clone()).collect();
@@ -1849,7 +1927,7 @@ fn backup_names(root: &Path) -> Vec<String> {
             continue;
         }
         let name = e.file_name().to_string_lossy().to_uppercase();
-        if words::id_at_start(&name).map(|x| x == name).unwrap_or(false) {
+        if words::is_code(&name) {
             let b = e.path().join("backup");
             let has = plain(&b)
                 && fs::read_dir(&b)
@@ -1871,6 +1949,8 @@ mod tests {
     mod folders_tests;
     #[path = "coord_crew_tests.rs"]
     mod crew_tests;
+    #[path = "coord_live_tests.rs"]
+    mod live_tests;
     #[path = "coord_look_tests.rs"]
     mod look_tests;
     #[path = "coord_alerts_tests.rs"]
@@ -2024,19 +2104,26 @@ mod tests {
         let c = Coord::new(e.live.clone());
         let s = c
             .set(serde_json::json!({ "root": "C:\\x", "projects": [
-                { "label": "Atlas App", "path": "C:\\a", "prefixes": ["ATL", "atl-", "bad prefix", "X"], "private": false },
+                { "label": "Atlas App", "path": "C:\\a", "prefixes": ["ATL", "atl-", "", "kit2"], "private": false },
                 { "label": "Atlas App", "path": "C:\\b", "prefixes": [], "private": true },
                 { "id": "keep", "label": "Boussole", "path": "C:\\c", "prefixes": ["BOU"], "private": false } ] }))
             .unwrap();
         let ids: Vec<_> = s.config.projects.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(ids, ["atlas-app", "private", "keep"]);
-        assert_eq!(s.config.projects[0].prefixes, ["ATL"]);
+        assert_eq!(s.config.projects[0].prefixes, ["ATL", "KIT2"]);
         assert!(c.0.data.join("coordination.json").exists());
         assert!(!c.0.data.join("coordination.json.tmp").exists());
         let again = load_settings(&c.0.file()).unwrap();
         assert_eq!(again.projects[2].id, "keep");
         assert_eq!(c.set(serde_json::json!({ "denied": [5] })).unwrap_err(), "settings_invalid");
         assert_eq!(c.set(serde_json::json!("x")).unwrap_err(), "settings_invalid");
+        // Letters that cannot be used are told, and nothing of that change is kept.
+        for bad in ["X", "2KIT", "a b", "KIT-2", "-", "É2", &"L".repeat(36)] {
+            let change = serde_json::json!({ "ownerName": "Lou", "projects": [{ "label": "New", "path": "C:\\n", "prefixes": ["HUB"] }, { "label": "Other", "path": "C:\\o", "prefixes": ["KIT", bad] }] });
+            assert_eq!(c.set(change).unwrap_err(), "prefix_refused", "{bad}");
+        }
+        assert_eq!(load_settings(&c.0.file()).unwrap(), again);
+        assert_eq!(c.0.st().settings, again);
     }
 
     #[test]
@@ -3784,7 +3871,12 @@ mod tests {
         assert_eq!(norm_prefix("atl-"), Some("ATL".into()));
         assert_eq!(norm_prefix("ATL"), Some("ATL".into()));
         assert_eq!(norm_prefix("A"), None);
-        assert_eq!(norm_prefix("AT1"), None);
+        assert_eq!(norm_prefix("at1"), Some("AT1".into()));
+        assert_eq!(norm_prefix("1AT"), None);
+        assert!(norm_prefix(&"L".repeat(35)).is_some() && norm_prefix(&"L".repeat(36)).is_none());
+        assert_eq!(norm_prefix("hub-atl-"), Some("HUB-ATL".into()));
+        assert_eq!(norm_prefix("Workshop"), Some("WORKSHOP".into()));
+        assert!([" ", "-", "-ATL", "HUB--ATL", "HUB-A", "ATL-3", "A B"].iter().all(|x| norm_prefix(x).is_none()));
         assert_eq!(slug("  Mon Projet!! "), "mon-projet");
         assert_eq!(slug("???"), "project");
     }

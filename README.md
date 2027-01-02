@@ -119,8 +119,9 @@ folders. A console shows the progress live, and the report is saved with its pat
 | **Reads** | Claude Code and Codex conversations (`~/.claude/projects`, `~/.codex`) | Only for **Start a coordination** and the button of its tiles: which projects have conversations, and for each its title, date, folder and where it was started. **Never what was said.** |
 | **Reads** | Your code folders | File names, sizes and line counts. Never sent anywhere. |
 | **Reads** | Coordination documents | Only when the [Coordination view](#coordination-several-ais-on-one-job) is on: known file names in the folders you named, and `git status` of the projects you listed. |
+| **Reads** | Claude and Codex session files and transcripts | When the Coordination view is on, to [follow a job under way](#follow-a-job-already-under-way): session names, numbers of steps, states and dates. **Never the text of a step, a message or a prompt.** |
 | **Reads** | The agents you described | Only while you fill in **Start a coordination** or its settings: the files of your agents, in the project, in the folders you add and in your home folder (`~/.claude/agents`, `~/.codex/agents`...), and the rule files of the project (`CLAUDE.md`, `AGENTS.md`...). Only the names and one short line on each agent are kept, for those you choose. |
-| **Writes** | `%LOCALAPPDATA%\AI-Interact\` | Its own data: `settings.json`, `events.jsonl`, `backups\`, `bin\`, `reports\`, `gitleaks.toml`, and `diagnostic.jsonl` if you turn the [diagnostic trace](SECURITY.md#hardening) on. Also `resume.json` (Where was I?), `rules.json` (My rules), `coordination.json`, `coordination-journal.json` and `coordination-made.json` (the tiles you created, what you chose for finished missions, and the title of the conversation you picked, except for a private project), `projects.json`, and `undo\` (copies of your files, only when Undo is on). |
+| **Writes** | `%LOCALAPPDATA%\AI-Interact\` | Its own data: `settings.json`, `events.jsonl`, `backups\`, `bin\`, `reports\`, `gitleaks.toml`, and `diagnostic.jsonl` if you turn the [diagnostic trace](SECURITY.md#hardening) on. Also `resume.json` (Where was I?), `rules.json` (My rules), `coordination.json`, `coordination-journal.json` and `coordination-made.json` (the tiles you created, what you chose for finished missions, and the title of the conversation you picked, except for a private project), `coordination-teams.json` (the teams you follow or ignore), `projects.json`, and `undo\` (copies of your files, only when Undo is on). |
 | **Writes** | `~/.claude/settings.json` | **Only** when you press Install / Repair / Remove hooks, and always after a backup in `%LOCALAPPDATA%\AI-Interact\backups\`. |
 | **Writes** | Your project folders | **Only on your click**: **Put back** and **Undo this** ([Undo](#undo-what-the-ai-did)), a takeover document you confirm, or coordination documents you send to the Recycle Bin ([Coordination](#coordination-several-ais-on-one-job)). |
 | **Writes** | A new folder you choose | Only for **Take the memory to another PC**. |
@@ -173,7 +174,7 @@ You get:
 |---|---|
 | `target\release\ai-interact.exe` | The app. Runs as is, nothing to install. |
 | `target\release\ai-interact-hook.exe` | The hook relay your AIs call (see [The hooks](#the-hooks)). |
-| `target\release\bundle\nsis\AI-Interact_2.3.1_x64-setup.exe` | An optional installer (per user, Start menu entry). |
+| `target\release\bundle\nsis\AI-Interact_2.4.0_x64-setup.exe` | An optional installer (per user, Start menu entry). |
 
 Nothing is code-signed: if you run the installer, Windows SmartScreen may ask you to confirm
 (**More info → Run anyway**). Running `target\release\ai-interact.exe` directly avoids the installer altogether.
@@ -460,7 +461,7 @@ It keeps folders, session ids, times, file names, test and build results for 30 
 
 When Claude, Codex or others share a job, they can agree through plain files in an `AI-Coordination` folder of the project: who does what,
 which files are reserved, who has finished. This view reads those files and tells you what waits for you. **Off until you turn
-it on**, application only.
+it on**, application only. It can also [follow a job already under way](#follow-a-job-already-under-way) without any file.
 
 Turn the view on first, in the desktop app: name the coordination folder, the projects to follow and at least one **forbidden
 folder**, which is never read. **You already have files your AIs use to work together?** Choose their folder on that first screen: the app
@@ -491,6 +492,55 @@ looks at it once, tells what it found and fills in the settings. Nothing in it i
 4. **Go on or hand over**: a document for a new conversation or another AI. You see it and correct it first.
 5. **Closing**, then **Clean up the documents**: nothing is ticked at first, and what you tick goes to the Recycle Bin.
 
+### Follow a job already under way
+
+With the view on, there is nothing to create and nothing to send, and the AI does not stop. A line above the cards says **Team at work**, with
+**Follow** and **Ignore**. A team is one of these:
+
+- conversations that one of them started (Claude, Codex);
+- one conversation that has sub-agents at work, active in the last 6 hours;
+- two or more conversations opened by hand in the same project folder and active in the last 6 hours, such as Claude and Codex side by side.
+
+It is offered when it was active in the last 24 hours and no open card already follows that project; a team you follow gives way to that card too.
+**Ignore** applies to that team only: a new group, such as conversations opened by hand with one more among them, is offered again. The followed card shows each role with its state and its steps
+(3/5). The live states come from [the hooks](#the-hooks); without them a conversation shows as idle,
+and its last step counts as finished after 10 minutes with nothing written. The bar is the steps of the one who leads, **for the current request only**; without a list of steps there is no bar
+and no percentage. Beside the card you can choose who leads, rename a role, add or remove a conversation of the project, or stop following.
+
+**Follow** also adds the folder of the team to the projects in the settings of the view (without project letters), so that the tracking file an
+AI writes there is read and shows on the card. A sub-folder of a project is added too. A private, forbidden or missing folder is never added; the
+team is followed all the same.
+
+Three **optional** prompts are there to copy, also while the AI works:
+
+| Prompt | What it asks |
+|---|---|
+| A bar for the whole mission | Keep the tracking file of the project up to date, or create one if there is none. |
+| Bring another AI in | Give another AI some tasks, with files of its own. |
+| Where it stands | A report of a few lines, without changing anything. |
+
+**What is read**: the names of the conversations (for a conversation alone with its sub-agents, the name or short label of a sub-agent, which is not
+kept), the numbers of steps, states and dates, from the files Claude and Codex keep on this PC. **Never
+the text** of a step, a message or a prompt. Nothing is listed for a forbidden folder; the team of a private project is shown without its name,
+its folder or the names of its conversations. Nothing is written in your project or in the data of Claude or Codex, and nothing of this is read
+while the view is closed.
+
+**What the app keeps**: your choices (teams followed or ignored, which conversations are in them, who leads, names you gave, and the
+conversation you picked for a card), with the conversations stored as keys rather than their identifiers, in `%LOCALAPPDATA%\AI-Interact\coordination-teams.json`.
+**Stop following** removes a card and leaves the project in your settings. To erase everything, ignored teams included, quit the app and delete that file.
+
+Limits: for Codex the bar comes from its list of steps and could not be tried on a real conversation. Gemini and Antigravity are not detected
+by themselves in this version: they are followed through a tracking file you add with **Start a coordination**.
+
+### Open the conversation from a card
+
+The panel of a card has **Open the conversation**: it opens the conversation of the orchestrator in the app of Claude or Codex, or, without one,
+the session of the card. When the app is not sure which it is, **Choose the conversation** gives a short list, the most likely first; your
+choice is kept for the card and for the missions that go on from it (same project, letters and team), and you can **Change** it or undo it. On a team found at work, each member of
+the **Team** tab has **Open** (a sub-agent opens the conversation that started it), and you change the lead in that tab. Nothing is sent or
+written in the conversation. An archived one is marked as such, and for a forbidden folder there is no button. To find it, the app reads what
+it reads for [teams](#follow-a-job-already-under-way): names and dates, never the text.
+
 ### Continue a project you already have
 
 Pick one of the projects that already have Claude or Codex conversations, the latest first, or choose another folder. What the app finds is
@@ -517,7 +567,18 @@ only the start and the end of a conversation file, so one that only passed throu
 
 ### The next mission, same team
 
-When a mission finishes, its card stays and offers two choices, which you can change later:
+A newer mission **goes on from an older one** when both are of the same project (a known one, or the same project name written in their
+documents), have the same letters in their identifier (`AB-7`, `AB-8`), the newer has the higher number and the team is the same (the same AIs
+with the same roles, in any order). Once both have started, they share **one card**; a mission that is only planned keeps its own card until the
+older one finishes:
+
+- while both are open, the card is the newer one, and the older is a line in it, such as "AB-7 is finishing: 5 of 7", that you can click to see
+  it. The line also says when the older one waits for your decision or is blocked, and the card is then counted in the filters;
+- when the older one finishes, nothing is asked: the newer card takes its place, says which one it follows, and the older is filed with the
+  finished ones.
+
+With a different team, there are two cards. When a mission finishes and **nothing follows it yet**, its card stays and offers two choices, which
+you can change later:
 
 - **Wait for the next mission**: the card keeps the project, the AIs, their agents and roles, and gives a message that asks the orchestrator to
   prepare the next mission under a new number. It takes the card's place once the orchestrator has written it; the old one is filed with the
@@ -529,7 +590,12 @@ document cannot be read (locked, on a disk that is away, access refused), the ne
 
 Good to know:
 
-- The app sends nothing to an AI and never closes a job on its own. It opens the app of an AI only when you press the button on a tile. A percentage counts finished tasks; without a clear count there is none.
+- A mission identifier can have several words and digits, such as `SHOP-APP-08` or `AB2-01`. Its project is the one its document names, else the
+  one whose letters in your settings it carries, else the one called like its words (`SHOP-APP` for a project "Shop app"), and only when a
+  single project fits. Letters the settings refuse are said under their field and stay there.
+- When several projects of your settings share the letters of a mission identifier, the project is the one that the documents of the other
+  missions with those letters name, if they all name the same one. Nothing is deduced when one of these projects is private.
+- The app sends nothing to an AI and never closes a job on its own. It opens the app of an AI only when you press a button for it. A percentage counts finished tasks; without a clear count there is none.
 - The messages and documents it prepares follow the language of the interface, English or French. You can edit them before copying.
   Documents written in either language are read. The file names stay the same in both (`REGLES.md`, `RETOUR-….md`, `BILAN.md`).
 - Emergency stop: create an empty file `%LOCALAPPDATA%\AI-Interact\coordination.off`.

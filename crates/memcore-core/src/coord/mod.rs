@@ -16,6 +16,8 @@ pub mod own;
 pub mod papers;
 pub mod porcelain;
 pub mod privacy;
+pub mod steps;
+pub mod team;
 pub mod words;
 
 use serde::{Deserialize, Serialize};

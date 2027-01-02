@@ -5,7 +5,7 @@ import { mountFace } from '../faces/catalog.js';
 import { ensureNotifyPermission } from '../faces/notify.js';
 import { ALERT_GROUPS, alertSettings } from './alerts-model.js';
 import { createBoard } from './board.js';
-import { newProject } from './board-model.js';
+import { newProject, readPrefixes } from './board-model.js';
 import { h, icon, setText } from './dom.js';
 import { openHandoff } from './handoff.js';
 import { newDraft } from './start.js';
@@ -42,6 +42,7 @@ export function createCoordinationView(host, { api, t, now = Date.now, faceKey =
   const folded = new Set(['done']);                 // closed groups
   let width = 1200, dialog = null, settingsDialog = null, startDialog = null;
   let mode = 'board';                               // 'board' (a card per coordination) | 'full' (agents, missions, reservations)
+  let lettersId = 0;                                // a number for each message under the letters of a project
   let reveal = false;                               // back after a reload: what was open is scrolled to, once
   let editing = null;                               // a tile being changed: { draft, was }, was = what it held when the form opened
   let draft = null;                                 // the coordination being prepared: kept while the app runs, until it is created
@@ -147,6 +148,8 @@ export function createCoordinationView(host, { api, t, now = Date.now, faceKey =
     showMission: (id) => { setMode('full'); const m = (snap?.missions ?? []).find((x) => x.id === id); if (m) folded.delete(groupOf(m, ownerName())); side = 'missions'; filter.project = ''; filter.agent = ''; select({ kind: 'mission', id }, null); focusOn(`mission-${id}`); },
     // Nothing when it was kept, else why not.
     settle: async (key, choice) => { try { setSnap(await api.settle(key, choice)); return null; } catch (e) { return String(e); } },
+    // A team found at work, `what` is a call of api.js. Nothing when it was kept, else why not.
+    team: async (what, ...args) => { try { setSnap(await api[what](...args)); return null; } catch (e) { return String(e); } },
     addProject, editMade: (made) => openStartDialog(made),
     forget: async (key) => { try { setSnap(await api.forgetMade(key)); toast(t('coord.b.dropped')); } catch (_) { toast(t('coord.form.failed'), true); } forceRender(); },
   });
@@ -562,14 +565,24 @@ export function createCoordinationView(host, { api, t, now = Date.now, faceKey =
     const owner = h('input', { attrs: { type: 'text', value: cfg.ownerName ?? '', autocomplete: 'off', name: 'owner' } });
     const denied = h('textarea', { attrs: { rows: 3, spellcheck: 'false', name: 'denied' } });
     denied.value = (cfg.denied ?? []).join('\n');
-    const rows = h('div', { cls: 'cb-prows' });
+    const rows = h('div', { cls: 'cb-prows' }), checks = new Map();
     const addRow = (p = {}) => {
+      // Letters that are refused are said under their field and stay in it: nothing typed here is dropped without a word.
+      const bad = h('p', { cls: 'cb-error', attrs: { id: `cbLetters${++lettersId}`, role: 'alert', hidden: true } });
+      const letters = h('input', { attrs: { type: 'text', 'aria-label': t('coord.form.pprefix'), placeholder: t('coord.form.pprefix'), value: (p.prefixes ?? []).join(' '), autocomplete: 'off', spellcheck: 'false' } });
+      const tell = (refused) => {
+        bad.hidden = !refused.length; setText(bad, refused.length ? t('coord.form.prefixBad', { list: refused.join(', ') }) : '');
+        if (refused.length) { letters.setAttribute('aria-invalid', 'true'); letters.setAttribute('aria-describedby', bad.id); }
+        else { letters.removeAttribute('aria-invalid'); letters.removeAttribute('aria-describedby'); }
+      };
+      letters.addEventListener('input', () => tell([]));
       const row = h('div', { cls: 'cb-prow' },
         h('input', { attrs: { type: 'text', 'aria-label': t('coord.form.plabel'), placeholder: t('coord.form.plabel'), value: p.label ?? '', autocomplete: 'off' } }),
         h('input', { attrs: { type: 'text', 'aria-label': t('coord.form.pfolder'), placeholder: t('coord.form.pfolder'), value: p.path ?? '', autocomplete: 'off', spellcheck: 'false' } }),
-        h('input', { attrs: { type: 'text', 'aria-label': t('coord.form.pprefix'), placeholder: t('coord.form.pprefix'), value: (p.prefixes ?? []).join(' '), autocomplete: 'off' } }),
+        letters, bad,
         h('label', { cls: 'cb-check' }, h('input', { attrs: { type: 'checkbox', checked: !!p.private } }), t('coord.form.pprivate')),
         btn('', () => { row.remove(); }, { ic: 'cross', attrs: { 'aria-label': t('coord.form.remove') }, cls: 'cb-iconbtn' }));
+      checks.set(row, () => { const { refused } = readPrefixes(letters.value); tell(refused); return refused.length ? letters : null; });
       rows.append(row);
     };
     const old = takeOver({ root, denied, rows, addRow });
@@ -579,8 +592,10 @@ export function createCoordinationView(host, { api, t, now = Date.now, faceKey =
     const form = h('form', { cls: 'cb-form', attrs: { novalidate: true }, on: { submit: async (e) => {
       e.preventDefault();
       const projects = [...rows.children].map((r) => { const [l, p, x] = [...r.querySelectorAll('input[type=text]')].map((i) => i.value.trim());
-        return { label: l, path: p, prefixes: x.toUpperCase().split(/[\s,;]+/).map((s) => s.replace(/-+$/, '')).filter(Boolean), private: r.querySelector('input[type=checkbox]').checked }; }).filter((p) => p.label || p.path);
+        return { label: l, path: p, prefixes: readPrefixes(x).prefixes, private: r.querySelector('input[type=checkbox]').checked }; }).filter((p) => p.label || p.path);
       if (!root.value.trim()) { showErr(t('coord.form.rootNeeded')); root.focus(); return; }
+      const wrong = [...rows.children].map((r) => checks.get(r)()).filter(Boolean);
+      if (wrong.length) { err.hidden = true; wrong[0].focus(); return; }
       busy = true; go.disabled = true;
       try {
         setSnap(await api.set({ enabled: true, root: root.value.trim(), ownerName: owner.value.trim(), denied: denied.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean), projects }));

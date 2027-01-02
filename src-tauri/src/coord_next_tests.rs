@@ -183,6 +183,205 @@ fn missions_kept_in_the_root_follow_each_other_too() {
     assert_eq!(folder_of(&s, "VIDEOS-02").after.as_deref(), Some("VIDEOS-01"));
 }
 
+/// The missions that are one card with the one that goes on with their work, by identifier.
+fn going(s: &Snapshot) -> Vec<(String, String)> {
+    let id = |k: &str| s.body.folders.iter().find(|f| k == format!("f:{}", f.key)).map(|f| f.info.id.clone()).or_else(|| k.strip_prefix("m:").map(String::from)).unwrap_or_else(|| panic!("no card for {k}"));
+    s.continues.iter().map(|c| (id(&c.key), id(&c.by))).collect()
+}
+fn pair(a: &str, b: &str) -> Vec<(String, String)> {
+    vec![(a.to_string(), b.to_string())]
+}
+/// A mission at work whose documents name the whole team, or finished.
+fn full(id: &str, status: &str) -> String {
+    let (a, b) = if status == "completed" { ("Terminée", "Terminée") } else { ("Terminée", "En cours") };
+    line(id, status) + &table(a, b)
+}
+
+#[test]
+fn a_mission_that_goes_on_with_the_same_team_is_one_card_then_takes_the_place_without_a_question() {
+    let mut p = Place::new(false);
+    p.mission("VIDEOS-01", &full("VIDEOS-01", "in_progress"));
+    assert!(p.look().continues.is_empty());
+    // The same team, in another order.
+    let other = "\n| Lot | Responsable | État |\n|---|---|---|\n| Sound | Codex | En cours |\n| Cut | Claude (tests) | À faire |\n| Pictures | Claude (dev) | En cours |\n";
+    p.mission("VIDEOS-02", &(line("VIDEOS-02", "in_progress") + other));
+    let s = p.look();
+    assert_eq!((going(&s), rows(&s)), (pair("VIDEOS-01", "VIDEOS-02"), vec![]));
+    assert!(s.body.folders.iter().all(|f| f.after.is_none()), "nothing took a place yet");
+    p.restart();
+    assert_eq!(going(&p.look()), pair("VIDEOS-01", "VIDEOS-02"));
+    p.mission("VIDEOS-01", &full("VIDEOS-01", "completed"));
+    let files = everything(&p.dir);
+    let s = p.look();
+    assert_eq!((rows(&s), folder_of(&s, "VIDEOS-02").after.as_deref(), going(&s)), (vec![("VIDEOS-01", "close", "")], Some("VIDEOS-01"), vec![]));
+    assert_eq!(everything(&p.dir), files, "nothing is written in the project");
+    // Its owner takes it back: the question is there, and stays.
+    let key = s.settled[0].key.clone();
+    for choice in ["ask", "wait"] {
+        p.settle(&key, choice).unwrap();
+        for _ in 0..2 {
+            let s = p.look();
+            assert_eq!((row(&s, "VIDEOS-01").choice.as_str(), folder_of(&s, "VIDEOS-02").after.is_none()), (choice, true));
+        }
+        p.restart();
+    }
+    // The one after that is the next one.
+    p.mission("VIDEOS-03", &full("VIDEOS-03", "in_progress"));
+    let s = p.look();
+    assert_eq!((row(&s, "VIDEOS-01").choice.as_str(), folder_of(&s, "VIDEOS-03").after.as_deref(), going(&s)), ("close", Some("VIDEOS-01"), pair("VIDEOS-02", "VIDEOS-03")));
+}
+
+#[test]
+fn a_mission_of_several_words_that_has_its_folder_is_shown_once() {
+    let mut p = Place::new(false);
+    for status in ["in_progress", "completed"] {
+        p.mission("HUB-ATL-06", &full("HUB-ATL-06", status));
+        put(&p.e.root.join("TASKS.md"), &line("HUB-ATL-06", status).replace(" -->", " project=\"films\" -->"));
+        let s = p.look();
+        assert_eq!((s.body.skipped, s.body.missions.len(), s.body.folders.len()), (0, 1, 1), "{status}");
+        assert_eq!(rows(&s).len(), usize::from(status == "completed"), "one card, one question");
+    }
+}
+
+#[test]
+fn a_planned_mission_keeps_its_card_until_the_one_before_is_over() {
+    let mut p = Place::new(false);
+    p.mission("VIDEOS-01", &full("VIDEOS-01", "in_progress"));
+    p.mission("VIDEOS-02", &full("VIDEOS-02", "planned"));
+    p.mission("VIDEOS-03", &full("VIDEOS-03", "ready"));
+    assert_eq!(going(&p.look()), vec![]);
+    p.mission("VIDEOS-02", &full("VIDEOS-02", "in_progress"));
+    assert_eq!(going(&p.look()), pair("VIDEOS-01", "VIDEOS-02"));
+    p.mission("VIDEOS-02", &full("VIDEOS-02", "planned"));
+    p.mission("VIDEOS-01", &full("VIDEOS-01", "completed"));
+    let s = p.look();
+    assert_eq!((row(&s, "VIDEOS-01").choice.as_str(), folder_of(&s, "VIDEOS-02").after.as_deref(), going(&s)), ("close", Some("VIDEOS-01"), vec![]), "it takes the place all the same");
+    // The same in the list of the root.
+    let mut p = Place::new(false);
+    let root = p.e.root.join("TASKS.md");
+    let of = |id: &str, status: &str| line(id, status).replace(" -->", " project=\"films\" -->");
+    for (status, want) in [("planned", vec![]), ("ready", vec![]), ("in_progress", pair("VIDEOS-01", "VIDEOS-02"))] {
+        put(&root, &format!("# Missions\n{}{}", of("VIDEOS-01", "in_progress"), of("VIDEOS-02", status)));
+        assert_eq!(going(&p.look()), want, "{status}");
+    }
+}
+
+#[test]
+fn a_tile_whose_message_is_not_given_yet_keeps_its_card() {
+    let mut p = Place::new(false);
+    let ask = serde_json::json!({
+        "path": p.dir.to_string_lossy(), "title": "The sea", "level": "standard", "files": [], "draft": {},
+        "members": [{ "name": "Claude", "role": "Pictures", "lead": true }, { "name": "Codex", "role": "Sound", "lead": false }],
+    });
+    for id in ["films-001", "films-002"] {
+        assert_eq!(p.c.create(serde_json::from_value(ask.clone()).unwrap()).unwrap().id, id);
+        p.restart();
+        assert!(p.look().continues.is_empty(), "{id}");
+        p.mission(id, &line(id, "in_progress"));
+        let want = if id == "films-001" { vec![] } else { pair("films-001", id) };
+        assert_eq!(going(&p.look()), want, "{id}");
+    }
+}
+
+#[test]
+fn two_projects_that_are_not_in_the_settings_are_told_apart_by_their_names() {
+    for (a, b, one) in [("North", "South", false), ("", "", false), ("North", "north", true)] {
+        let mut p = Place::new(false);
+        let root = p.e.root.join("TASKS.md");
+        let of = |id: &str, status: &str, project: &str| if project.is_empty() { line(id, status) } else { line(id, status).replace(" -->", &format!(" project=\"{project}\" -->")) };
+        put(&root, &format!("# Missions\n{}{}", of("HUB-1", "in_progress", a), of("HUB-2", "in_progress", b)));
+        assert_eq!(going(&p.look()), if one { pair("HUB-1", "HUB-2") } else { vec![] }, "{a} {b}");
+        put(&root, &format!("# Missions\n{}{}", of("HUB-1", "completed", a), of("HUB-2", "in_progress", b)));
+        let s = p.look();
+        assert_eq!(row(&s, "HUB-1").choice, if one { "close" } else { "ask" }, "{a} {b}");
+        assert_eq!(s.body.missions.iter().find(|m| m.id == "HUB-2").unwrap().after.as_deref(), one.then_some("HUB-1"), "{a} {b}");
+        // The same in folders of the root, which have cards of their own.
+        let mut p = Place::new(false);
+        for (id, project) in [("HUB-1", a), ("HUB-2", b)] {
+            put(&p.e.root.join(id).join("TASKS.md"), &of(id, "in_progress", project));
+        }
+        assert_eq!(going(&p.look()), if one { pair("HUB-1", "HUB-2") } else { vec![] }, "{a} {b}");
+    }
+}
+
+#[test]
+fn another_team_keeps_its_card_and_the_question_is_asked() {
+    let mut p = Place::new(false);
+    p.mission("VIDEOS-01", &full("VIDEOS-01", "in_progress"));
+    p.mission("VIDEOS-02", &full("VIDEOS-02", "in_progress").replace("Codex", "Gemini"));
+    p.mission("SEA-3", &full("SEA-3", "in_progress"));
+    assert!(p.look().continues.is_empty());
+    p.mission("VIDEOS-01", &full("VIDEOS-01", "completed"));
+    let s = p.look();
+    assert_eq!(rows(&s), [("VIDEOS-01", "ask", "VIDEOS-03")]);
+    p.settle(&s.settled[0].key, "wait").unwrap();
+    let s = p.look();
+    assert_eq!((rows(&s), s.body.folders.iter().filter(|f| f.after.is_some()).count()), (vec![("VIDEOS-01", "wait", "VIDEOS-03")], 0));
+    // It was there before the choice; then its documents name the same team.
+    p.mission("VIDEOS-02", &full("VIDEOS-02", "in_progress"));
+    let s = p.look();
+    assert_eq!((row(&s, "VIDEOS-01").choice.as_str(), folder_of(&s, "VIDEOS-02").after.as_deref()), ("close", Some("VIDEOS-01")));
+}
+
+#[test]
+fn the_parts_of_a_mission_do_not_follow_each_other() {
+    let mut p = Place::new(false);
+    let root = p.e.root.join("TASKS.md");
+    let of = |id: &str, status: &str| line(id, status).replace(" -->", " project=\"films\" -->");
+    put(&root, &format!("# Missions\n{}{}", of("HUB-4 A", "in_progress"), of("HUB-4 B", "in_progress")));
+    assert!(p.look().continues.is_empty());
+    put(&root, &format!("# Missions\n{}{}{}", of("HUB-4 A", "in_progress"), of("HUB-4 B", "completed"), of("HUB-5 A", "in_progress")));
+    let s = p.look();
+    assert_eq!(going(&s), pair("HUB-4 A", "HUB-5 A"));
+    assert_eq!((rows(&s), s.body.missions.iter().find(|m| m.id == "HUB-5 A").unwrap().after.as_deref()), (vec![("HUB-4 B", "close", "")], Some("HUB-4 B")));
+}
+
+#[test]
+fn missions_of_a_single_file_in_the_root_go_on_too() {
+    let mut p = Place::new(false);
+    let root = p.e.root.join("TASKS.md");
+    let of = |id: &str, status: &str, who: &str| line(id, status).replace(" -->", " project=\"films\" -->").replace("\"claude\"", &format!("\"{who}\""));
+    put(&root, &format!("# Missions\n{}{}{}", of("VIDEOS-01", "in_progress", "claude"), of("VIDEOS-02", "in_progress", "codex"), of("VIDEOS-03", "in_progress", "claude")));
+    let s = p.look();
+    assert_eq!((going(&s), s.continues[0].key.as_str(), s.continues[0].by.as_str()), (pair("VIDEOS-01", "VIDEOS-03"), "m:VIDEOS-01", "m:VIDEOS-03"));
+    put(&root, &format!("# Missions\n{}{}{}", of("VIDEOS-01", "completed", "claude"), of("VIDEOS-02", "completed", "codex"), of("VIDEOS-03", "in_progress", "claude")));
+    let s = p.look();
+    assert_eq!((row(&s, "VIDEOS-01").choice.as_str(), row(&s, "VIDEOS-02").choice.as_str()), ("close", "ask"));
+    assert_eq!(s.body.missions.iter().find(|m| m.id == "VIDEOS-03").unwrap().after.as_deref(), Some("VIDEOS-01"));
+}
+
+#[test]
+fn a_project_that_is_known_later_still_gets_its_next_mission() {
+    let mut p = Place::new(false);
+    let root = p.e.root.join("TASKS.md");
+    let said = |id: &str, status: &str| line(id, status).replace(" -->", " project=\"films\" -->");
+    put(&root, &format!("# Missions\n{}", line("VIDEOS-01", "in_progress")));
+    assert!(p.look().settled.is_empty());
+    put(&root, &format!("# Missions\n{}", line("VIDEOS-01", "completed")));
+    let s = p.look();
+    assert_eq!((rows(&s), row(&s, "VIDEOS-01").project.as_deref()), (vec![("VIDEOS-01", "ask", "VIDEOS-02")], None));
+    p.settle("m:VIDEOS-01", "wait").unwrap();
+    put(&root, &format!("# Missions\n{}{}", said("VIDEOS-01", "completed"), said("VIDEOS-02", "in_progress").replace("\"claude\"", "\"codex\"")));
+    let s = p.look();
+    assert_eq!((rows(&s), row(&s, "VIDEOS-01").project.as_deref()), (vec![("VIDEOS-01", "close", "VIDEOS-02")], Some("films")));
+}
+
+#[test]
+fn a_private_project_goes_on_without_a_word_of_it() {
+    let mut p = Place::new(true);
+    p.mission("VIDEOS-01", &full("VIDEOS-01", "in_progress"));
+    p.mission("VIDEOS-02", &full("VIDEOS-02", "in_progress"));
+    let s = p.look();
+    assert_eq!(going(&s), pair("VIDEOS-01", "VIDEOS-02"));
+    let told = serde_json::to_value(&s).unwrap()["continues"].clone();
+    assert_eq!(told, serde_json::json!([{ "key": s.continues[0].key, "by": s.continues[0].by }]));
+    assert!(!told.to_string().contains("About") && !told.to_string().to_lowercase().contains("films"));
+    p.mission("VIDEOS-01", &full("VIDEOS-01", "completed"));
+    let s = p.look();
+    assert_eq!((row(&s, "VIDEOS-01").choice.as_str(), row(&s, "VIDEOS-01").title.as_str(), folder_of(&s, "VIDEOS-02").after.as_deref()), ("close", "", Some("VIDEOS-01")));
+    assert!(!p.kept().contains("About"));
+}
+
 const LIST: &str = "# Films\n\n| Task | Who | State |\n|---|---|---|\n| Script | Claude (dev) | doing |\n| Review | Codex | done |\n";
 
 /// One file of the user's own for everything, followed by a tile: all of it is done, and its owner waits.

@@ -7,7 +7,7 @@ use super::folders::{listing, plain_dir, FileDto, FolderDto, Folders, OwnFiles, 
 use super::next::{shown, Begun};
 use super::*;
 use memcore_core::coord::next::Row;
-use memcore_core::coord::made::{base_of, highest_in, id_for, split_id, Helper, Made, Mate, Store, MAX_AGENTS, MAX_DIRS, MAX_FILES, MAX_MADE};
+use memcore_core::coord::made::{base_of, highest_in, id_for, letters_of, split_id, Helper, Made, Mate, Store, MAX_AGENTS, MAX_DIRS, MAX_FILES, MAX_MADE};
 use memcore_core::coord::{existing, folder, own};
 use serde::Deserialize;
 use std::collections::VecDeque;
@@ -261,6 +261,13 @@ fn free_label(wanted: &str, projects: &[ProjectCfg]) -> String {
     (1..).map(|n| if n == 1 { base.clone() } else { format!("{base} ({n})") }).find(|l| !taken(l)).unwrap_or(base)
 }
 
+/// These settings with one more project, the last one, without letters. `at` was checked by the one who asks.
+pub(super) fn with_project(s: &Settings, name: &str, at: &Path, private: bool) -> Settings {
+    let mut next = s.clone();
+    next.projects.push(ProjectCfg { id: String::new(), label: free_label(name, &s.projects), path: at.to_string_lossy().into_owned(), prefixes: vec![], private });
+    normalize(next)
+}
+
 impl Shared {
     pub(super) fn made_file(&self) -> PathBuf {
         self.data.join("coordination-made.json")
@@ -319,6 +326,7 @@ impl Shared {
             if let Some(p) = s.projects.iter().find(|p| !r.project_path.is_empty() && place_of(&p.path) == place_of(&r.project_path)).filter(|p| p.private != r.private) {
                 (r.private, moved) = (p.private, true);
                 r.title.clear(); // never kept for a private project; read again in its documents for another one
+                r.named.clear();
             }
         }
         moved
@@ -349,10 +357,11 @@ impl Shared {
 impl Coord {
     /// The highest number already used for this project, in the folders, in the root and in the files of the user.
     fn last_number(&self, base: &str, at: &Path, project: Option<&ProjectCfg>, root: &str, files: &[PathBuf]) -> u32 {
+        let typed: HashSet<String> = project.iter().flat_map(|p| p.prefixes.iter().cloned()).collect();
         let old = |name: &str, any: bool| -> u32 {
-            let Some((head, n)) = words::first_id(name).as_deref().and_then(|i| i.split_once('-').map(|(a, b)| (a.to_string(), b.to_string()))) else { return 0 };
-            let ours = any || project.is_some_and(|p| p.prefixes.iter().any(|x| x.eq_ignore_ascii_case(&head)));
-            n.chars().take_while(char::is_ascii_digit).collect::<String>().parse().ok().filter(|n| ours && *n < 1000).unwrap_or(0)
+            let Some(id) = Some(name.to_string()).filter(|n| words::is_code(n)).or_else(|| words::first_id(name, &typed)) else { return 0 };
+            let ours = any || project.is_some_and(|p| letters_of(&id).iter().any(|l| p.prefixes.iter().any(|x| x.eq_ignore_ascii_case(l))));
+            id.rsplit('-').next().unwrap_or("").chars().take_while(char::is_ascii_digit).collect::<String>().parse().ok().filter(|n| ours && *n < 1000).unwrap_or(0)
         };
         let of_folder = |dir: &Path, any: bool| -> u32 {
             let dirs = Some(dir).filter(|d| plain_dir(d)).and_then(listing).map(|l| l.1).unwrap_or_default();
@@ -427,9 +436,7 @@ impl Coord {
                     return Err("too_many_projects".into());
                 }
                 let folder_name = at.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let label = free_label(Some(clip(&ask.name)).filter(|n| !n.is_empty()).unwrap_or(folder_name).as_str(), &cur.projects);
-                next.projects.push(ProjectCfg { id: String::new(), label, path: at.to_string_lossy().into_owned(), prefixes: vec![], private: ask.private });
-                next = normalize(next);
+                next = with_project(&cur, Some(clip(&ask.name)).filter(|n| !n.is_empty()).unwrap_or(folder_name).as_str(), &at, ask.private);
                 Some(next.projects.len() - 1)
             }
         };

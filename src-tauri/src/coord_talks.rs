@@ -26,15 +26,15 @@ const MAX_TALKS: usize = 60;
 const MAX_FILES: usize = 4_000;
 /// What is read at the start of a transcript: most say all there is to know at once, a few begin with a picture.
 const CLAUDE_HEAD: [u64; 3] = [16 << 10, 64 << 10, 256 << 10];
-const CODEX_HEAD: [u64; 3] = [64 << 10, 256 << 10, 1 << 20];
-const TAIL: u64 = 64 << 10;
+pub(super) const CODEX_HEAD: [u64; 3] = [64 << 10, 256 << 10, 1 << 20];
+pub(super) const TAIL: u64 = 64 << 10;
 /// What is read at the end of one for its date: a last line may hold a whole picture.
 const LAST: [u64; 2] = [TAIL, 1 << 20];
 const DAY_MS: i64 = 86_400_000;
-const MAX_INDEX: u64 = 8 << 20;
+pub(super) const MAX_INDEX: u64 = 8 << 20;
 /// Files read at the same time: the first look at them is mostly spent waiting for each one to open.
 const READERS: usize = 6;
-const LOOK_TIME: Duration = Duration::from_secs(8);
+pub(super) const LOOK_TIME: Duration = Duration::from_secs(8);
 const RESUME_TIME: Duration = Duration::from_secs(25);
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -78,6 +78,7 @@ pub struct Line {
 }
 
 /// Where the conversations are kept on this PC, and the places that are never a project.
+#[derive(Clone)]
 pub struct Sources {
     /// `~/.claude/projects`
     pub claude: PathBuf,
@@ -117,36 +118,50 @@ pub(super) struct Fence {
     denied: Vec<Vec<String>>,
     private: Vec<Vec<String>>,
     words: Vec<String>,
-    pr: Privacy,
+    pub(super) pr: Privacy,
 }
 impl Fence {
-    fn forbids(&self, folder: &[String]) -> bool {
+    /// The project a folder is about: see `project_above`.
+    pub(super) fn project(&self, folder: PathBuf) -> PathBuf {
+        project_above(folder, &self.root)
+    }
+    pub(super) fn forbids(&self, folder: &[String]) -> bool {
         in_denied(folder, &self.denied)
     }
-    fn is_private(&self, folder: &[String]) -> bool {
+    pub(super) fn is_private(&self, folder: &[String]) -> bool {
         in_denied(folder, &self.private)
     }
     fn is_out(&self, folder: &[String]) -> bool {
         self.forbids(folder) || self.is_private(folder)
     }
     /// A private word in the name of the folder, or as the whole name of a folder around it.
-    fn says_private(&self, folder: &[String]) -> bool {
+    pub(super) fn says_private(&self, folder: &[String]) -> bool {
         folder.last().is_some_and(|n| self.pr.found(n).iter().any(|f| f.kind == "private")) || self.words.iter().any(|w| folder.contains(w))
     }
 }
 
 /// The same for the folders named in the conversations: as they are written there, and where their links lead. Each one is looked at once.
-struct Hidden<'a> {
+pub(super) struct Hidden<'a> {
     f: &'a Fence,
-    known: RefCell<HashMap<String, bool>>,
+    /// Forbidden, private.
+    known: RefCell<HashMap<String, (bool, bool)>>,
 }
 impl<'a> Hidden<'a> {
-    fn new(f: &'a Fence) -> Hidden<'a> {
+    pub(super) fn new(f: &'a Fence) -> Hidden<'a> {
         Hidden { f, known: RefCell::default() }
     }
-    fn has(&self, raw: &str) -> bool {
-        let look = || self.f.is_out(&components(raw)) || resolve_dir(raw).is_ok_and(|d| self.f.is_out(&comps(&d)));
+    /// Whether it is forbidden, and whether it is private.
+    pub(super) fn why(&self, raw: &str) -> (bool, bool) {
+        let look = || {
+            let both = [Some(components(raw)), resolve_dir(raw).ok().map(|d| comps(&d))];
+            let any = |is: &dyn Fn(&[String]) -> bool| both.iter().flatten().any(|c| is(c));
+            (any(&|c| self.f.forbids(c)), any(&|c| self.f.is_private(c)))
+        };
         *self.known.borrow_mut().entry(raw.to_string()).or_insert_with(look)
+    }
+    fn has(&self, raw: &str) -> bool {
+        let (forbidden, private) = self.why(raw);
+        forbidden || private
     }
     fn any(&self, all: &[String]) -> bool {
         all.iter().any(|raw| self.has(raw))
@@ -156,7 +171,7 @@ impl<'a> Hidden<'a> {
 // ---------------------------------------------------------------- reading
 
 /// A plain file, its size and its date; a link is not followed, and a writer is never blocked.
-fn open_plain(path: &Path) -> Option<(File, u64)> {
+pub(super) fn open_plain(path: &Path) -> Option<(File, u64)> {
     let f = open_safe(path).ok()?;
     let m = f.metadata().ok()?;
     (m.is_file() && !is_link(&m)).then_some((f, m.len()))
@@ -168,7 +183,7 @@ fn is_held(path: &Path) -> bool {
 }
 
 /// Reads the start of a file, further at each step until `look` finds what it wants. It is told when there is nothing more to come.
-fn at_start<T>(path: &Path, steps: &[u64], look: &mut dyn FnMut(&[u8], bool) -> Option<T>) -> Option<T> {
+pub(super) fn at_start<T>(path: &Path, steps: &[u64], look: &mut dyn FnMut(&[u8], bool) -> Option<T>) -> Option<T> {
     let (mut f, _) = open_plain(path)?;
     let mut bytes = Vec::new();
     for (n, upto) in steps.iter().enumerate() {
@@ -182,7 +197,7 @@ fn at_start<T>(path: &Path, steps: &[u64], look: &mut dyn FnMut(&[u8], bool) -> 
     None
 }
 
-fn at_end(path: &Path, size: u64) -> Option<Vec<u8>> {
+pub(super) fn at_end(path: &Path, size: u64) -> Option<Vec<u8>> {
     let (mut f, len) = open_plain(path)?;
     f.seek(SeekFrom::Start(len.saturating_sub(size))).ok()?;
     let mut bytes = Vec::new();
@@ -191,12 +206,12 @@ fn at_end(path: &Path, size: u64) -> Option<Vec<u8>> {
 }
 
 /// When something was last said in this transcript, else the date of its file. One that is still to come is not believed.
-fn said_at(path: &Path, file_ms: i64) -> i64 {
+pub(super) fn said_at(path: &Path, file_ms: i64) -> i64 {
     LAST.iter().find_map(|size| talks::last_said(&at_end(path, *size)?)).filter(|ms| *ms <= now_ms() + DAY_MS).unwrap_or(file_ms)
 }
 
 /// The folders and the files of a folder, links left out.
-fn inside(dir: &Path) -> impl Iterator<Item = (Metadata, PathBuf, String)> {
+pub(super) fn inside(dir: &Path) -> impl Iterator<Item = (Metadata, PathBuf, String)> {
     fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| {
         let m = e.metadata().ok().filter(|m| !is_link(m))?;
         Some((m, e.path(), e.file_name().to_string_lossy().into_owned()))
@@ -204,15 +219,15 @@ fn inside(dir: &Path) -> impl Iterator<Item = (Metadata, PathBuf, String)> {
 }
 
 /// A transcript of Claude: its date, its file, its identifier and the name of the folder it is kept in.
-struct Transcript {
-    ms: i64,
-    path: PathBuf,
-    id: String,
-    slug: String,
+pub(super) struct Transcript {
+    pub ms: i64,
+    pub path: PathBuf,
+    pub id: String,
+    pub slug: String,
 }
 
 /// The transcripts of Claude, the latest first. Those of its agents are one level further, or have another name.
-fn transcripts(root: &Path, id: Option<&str>) -> Vec<Transcript> {
+pub(super) fn transcripts(root: &Path, id: Option<&str>) -> Vec<Transcript> {
     let mut out = Vec::new();
     for (_, dir, slug) in inside(root).filter(|(m, _, n)| m.is_dir() && !is_scratch(n)) {
         out.extend(inside(&dir).filter(|(m, _, _)| m.is_file()).filter_map(|(m, path, name)| {
@@ -225,18 +240,20 @@ fn transcripts(root: &Path, id: Option<&str>) -> Vec<Transcript> {
 }
 
 /// What the Claude app knows of its conversations, by their identifier. Read once, and only when it is needed.
-struct AppFiles<'a> {
+pub(super) struct AppFiles<'a> {
     roots: &'a [PathBuf],
     end: Instant,
     /// With `true` when there was no time to read them all.
     all: OnceLock<(HashMap<String, AppTalk>, bool)>,
 }
 impl<'a> AppFiles<'a> {
-    fn new(roots: &'a [PathBuf], end: Instant) -> AppFiles<'a> {
+    pub(super) fn new(roots: &'a [PathBuf], end: Instant) -> AppFiles<'a> {
         AppFiles { roots, end, all: OnceLock::new() }
     }
     fn get(&self, id: &str) -> Option<&AppTalk> {
         let read = || {
+            #[cfg(test)]
+            APP_READS.lock().unwrap().extend(self.roots.first().cloned());
             let (files, mut time) = (crate::control::app_files(self.roots).collect::<Vec<_>>(), Patience::new(self.end));
             let all = at_once(&files, &mut time, |p| talks::app_talk(&fs::read_to_string(p).ok()?));
             let mut kept: HashMap<String, AppTalk> = HashMap::new();
@@ -253,23 +270,31 @@ impl<'a> AppFiles<'a> {
     fn more(&self) -> bool {
         self.all.get().is_some_and(|a| a.1)
     }
+    /// Time ran out while they were read: one that was not found may be in those that are left.
+    pub(super) fn late(&self) -> bool {
+        self.more() && Instant::now() >= self.end
+    }
 }
 
+/// For the tests: where the files of the Claude app were each time all of them were read.
+#[cfg(test)]
+pub(super) static APP_READS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
 /// What a transcript of Claude says of itself.
-struct Head {
+pub(super) struct Head {
     /// The folder it is kept for.
-    cwd: String,
+    pub cwd: String,
     /// The other ones it speaks of: where it was before it was carried on here.
-    others: Vec<String>,
+    pub others: Vec<String>,
     /// `None`: started by a program.
-    from: Option<Start>,
+    pub from: Option<Start>,
     /// When something was last said in it.
-    ms: i64,
+    pub ms: i64,
 }
 
 /// Its start says it all, unless it was carried on from another folder: then its end does, and then the Claude app. One whose start names
 /// no folder is left out: it may come from a private one, and nothing would say so.
-fn claude_head(t: &Transcript, app: &AppFiles) -> Option<Head> {
+pub(super) fn claude_head(t: &Transcript, app: &AppFiles) -> Option<Head> {
     let mine = |all: &[String]| all.iter().position(|c| talks::kept_as(c, &t.slug));
     let (mut all, mut entry) = at_start(&t.path, &CLAUDE_HEAD, &mut |b, last| {
         let (all, entry) = (talks::claude_folders(b), talks::claude_entry(b));
@@ -293,7 +318,7 @@ fn claude_head(t: &Transcript, app: &AppFiles) -> Option<Head> {
 }
 
 /// The threads of Codex, the latest first: `sessions/2026/12/31/rollout-….jsonl`. The archived ones are kept elsewhere.
-fn rollouts(codex: &Path) -> Vec<(i64, PathBuf)> {
+pub(super) fn rollouts(codex: &Path) -> Vec<(i64, PathBuf)> {
     fn walk(dir: &Path, deep: usize, out: &mut Vec<(i64, PathBuf)>) {
         for (m, path, name) in inside(dir) {
             if m.is_dir() && deep > 0 {
@@ -327,7 +352,7 @@ pub(super) struct Patience {
     more: bool,
 }
 impl Patience {
-    fn new(end: Instant) -> Patience {
+    pub(super) fn new(end: Instant) -> Patience {
         Patience { end, left: MAX_FILES, more: false }
     }
     /// One for each AI: many conversations with the first never hide those with the second.
@@ -589,17 +614,23 @@ pub(super) fn open_at(made: &[Made], f: &Fence, src: &Sources, door: &dyn Door, 
         return if door.open(&talks::folder_link(ai, &folder)) { Ok(Opened { filled: false, archived: false }) } else { Err("failed") };
     }
     let dir = find_again(f, src, &at, ai, id, Instant::now() + LOOK_TIME)?;
+    go_on(&src.app, door, ai, id, &at, &dir)
+}
+
+/// Shows this conversation in the app of its AI. One of Claude that the app does not have was begun in a terminal: it is handed over to it.
+/// `at`: its project, `dir`: the folder it was started in, `app`: the files of the Claude app.
+pub(super) fn go_on(app: &[PathBuf], door: &dyn Door, ai: Ai, id: &str, at: &Path, dir: &Path) -> Result<Opened, &'static str> {
     if !door.answers(ai.scheme()) {
         return Err("no_app");
     }
     let place = match ai {
         // The archived ones of Codex are kept elsewhere: they are not found again.
         Ai::Codex => talks::thread_link(id).map(|l| (l, false)),
-        Ai::Claude => crate::control::app_place(&src.app, id),
+        Ai::Claude => crate::control::app_place(app, id),
     };
     match place {
         Some((l, archived)) => if door.open(&l) { Ok(Opened { filled: false, archived }) } else { Err("failed") },
-        None => if door.hand_over(&at, &dir, id) { Ok(Opened { filled: false, archived: false }) } else { Err("not_in_app") },
+        None => if door.hand_over(at, dir, id) { Ok(Opened { filled: false, archived: false }) } else { Err("not_in_app") },
     }
 }
 
@@ -700,7 +731,7 @@ pub(super) fn resume_command(program: &Path, dir: &Path, id: &str) -> Command {
     cmd
 }
 
-struct Desktop(tauri::AppHandle);
+pub(super) struct Desktop(pub tauri::AppHandle);
 impl Door for Desktop {
     fn answers(&self, scheme: &str) -> bool {
         has_app(scheme)

@@ -191,7 +191,7 @@ const START_FR = {
     ask: 'Pas encore de demande précise : je veux d’abord savoir où en est le projet.',
     wait: 'Commence par lire les fichiers de suivi et le projet. Dis au propriétaire, en quelques lignes, où en est le projet et ce que tu proposes ensuite, puis attends son accord. Avant cet accord, ne commence rien : ni les étapes qui suivent, ni aucune modification.',
     first: 'D’abord, avant tout le reste : dis où en est le projet, propose la suite, et attends l’accord du propriétaire. Ne commence rien avant.',
-    you: (name) => `On continue cette discussion. Tu es ${name}, orchestrateur de cette mission : tu connais déjà le projet.`,
+    you: (name) => `On continue cette conversation. Tu es ${name}, orchestrateur de cette mission : tu connais déjà le projet.`,
     blocks: 'Termine ta réponse par un bloc à copier par partenaire :',
     keep: 'N’écrase, ne déplace et ne renomme aucun document existant.',
     // Same documents and same marks as the long steps (`steps`, `mine.steps`, `again.goOn`), said once and shortly.

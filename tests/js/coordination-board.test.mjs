@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { FILTERS, LEVELS, STATES, aisOf, cardsOf, commonDocs, doersOf, figures, folderPath, foundIn, hide, historyOf, idOf, isDue, messagesOf as messagesIn, newProject, outsideDocs, outsideFor, outsideText as outsideIn, partOf, pathIn, pick, presenceOf, shielded } from '../../ui/coordination/board-model.js';
+import { FILTERS, LEVELS, STATES, aisOf, cardsOf, commonDocs, doersOf, figures, folderPath, foundIn, hide, historyOf, idOf, isDue, messagesOf as messagesIn, newProject, outsideDocs, outsideFor, outsideText as outsideIn, readPrefixes, partOf, pathIn, pick, presenceOf, shielded } from '../../ui/coordination/board-model.js';
 import { STRINGS } from '../../ui/i18n.js';
 
 const messagesOf = (card) => messagesIn(card, 'fr'), outsideText = (member, docs) => outsideIn(member, docs, 'fr');
@@ -109,6 +109,21 @@ test('sensitive things of several documents are added up, secrets first', () => 
 test('history: what a report declares and when a file changed, newest first, nothing from the future', () => {
   const c = card(folder('AB-1', { members: [mate('Codex', 'delivered', { report: 'RETOUR-CODEX.md', reportState: 'delivered', reportMs: 50 })], files: [{ name: 'TASKS.md', ms: 80, state: 'ok' }, { name: 'BILAN.md', ms: 9e15, state: 'ok' }] }));
   assert.deepEqual(historyOf(c, 100).map((e) => [e.kind, e.name]), [['file', 'TASKS.md'], ['report', 'RETOUR-CODEX.md']]);
+});
+
+test('an identifier of several words: the first one is the letters of the project, and only once', () => {
+  const s = snap(), of = (id, config = s.config) => newProject('D:\\Demo\\New', { id, projectName: null }, config).prefixes;
+  assert.deepEqual([of('SHOP-APP-08'), of('HUB-3'), of('HUB-10.2 A'), of('new-004'), of('SHOP-APP'), of('')], [['SHOP'], ['HUB'], ['HUB'], [], [], []]);
+  assert.deepEqual([of('AB-CD-08'), of('AI2-01'), of('WORKSHOP-04'), of('2AI-01')], [[], ['AI2'], ['WORKSHOP'], []]);
+});
+
+test('the letters of a project: what is accepted, and what is refused as it was typed', () => {
+  assert.deepEqual(readPrefixes(' atl, AI2;Shop-app  hub- '), { prefixes: ['ATL', 'AI2', 'SHOP-APP', 'HUB'], refused: [] });
+  assert.deepEqual(readPrefixes('AI 2'), { prefixes: ['AI'], refused: ['2'] });
+  assert.deepEqual(readPrefixes(`x 2ai HUB-2 A--B -AB \u00e9t\u00e9 a_b ${'L'.repeat(36)}`), { prefixes: [], refused: ['x', '2ai', 'HUB-2', 'A--B', '-AB', '\u00e9t\u00e9', 'a_b', 'L'.repeat(36)] });
+  assert.deepEqual(readPrefixes('L'.repeat(35)).refused, []);
+  assert.deepEqual([readPrefixes(''), readPrefixes(' , ; '), readPrefixes(null)], Array(3).fill({ prefixes: [], refused: [] }));
+  assert.deepEqual(readPrefixes('atl ATL'), { prefixes: ['ATL'], refused: [] });
 });
 
 test('a folder picked becomes a line of the settings, once', () => {

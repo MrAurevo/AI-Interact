@@ -24,6 +24,19 @@ export function createCoordinationApi(invoke) {
     create: (ask) => invoke('create_coordination', { ask }),
     // A finished mission: `wait` for the next one with the same team, `close` it, or `ask` again. Kept by the app, never written in a document.
     settle: (key, choice) => invoke('settle_coordination', { key, choice }),
+    // A team found at work: followed, no longer proposed, or no longer followed. Then how it is shown: a name of the owner's own ('' gives
+    // the first one back), one more conversation of the project, one less, and who leads. Nothing is said to the AIs.
+    followTeam: (key) => invoke('follow_team', { key }),
+    ignoreTeam: (key) => invoke('ignore_team', { key }),
+    leaveTeam: (key) => invoke('leave_team', { key }),
+    nameTeammate: (team, member, name) => invoke('name_teammate', { team, member, name }),
+    addTeammate: (team, other) => invoke('add_teammate', { team, other }),
+    dropTeammate: (team, member) => invoke('drop_teammate', { team, member }),
+    leadTeam: (team, member) => invoke('lead_team', { team, member }),
+    // The conversation behind a card, opened in the app of its AI, and the one the owner picks for it (`null` forgets the choice). Keys of
+    // the snapshot only: no link, no path, no identifier.
+    showTalk: (key) => invoke('open_talk', { key }),
+    pickTalk: (card, key) => invoke('choose_talk', { card, key }),
     forgetMade: (key) => invoke('forget_coordination', { key }),
     // Windows' own window to pick files: `[{ path, state }]`, empty when the user gave up.
     chooseFiles: (start) => invoke('choose_coordination_files', { start }),

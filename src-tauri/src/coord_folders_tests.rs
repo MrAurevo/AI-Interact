@@ -60,6 +60,90 @@ fn several_projects_and_missions_are_read_and_left_untouched() {
 }
 
 #[test]
+fn a_folder_of_the_root_gets_the_project_the_other_missions_give_to_its_letters() {
+    let line = |id: &str, project: &str| format!("<!-- mission id=\"{id}\" status=\"in_progress\" owner=\"claude\"{project} updated=\"2026-12-26T10:00+01:00\" -->\n");
+    // What each folder of the root is said to be of, and the missions of the root without a folder.
+    let look = |root: &str, more: &str, private: bool| {
+        let e = env();
+        let dirs = ["Atlas", "Garden"].map(|n| { let d = e.tmp.path().join(n); fs::create_dir_all(&d).unwrap(); d });
+        put(e.root.join("TASKS.md"), root);
+        for id in ["HUB-3", "NORTH-HUB-07"] {
+            put(e.root.join(id).join("TASKS.md"), &line(id, ""));
+        }
+        put(e.root.join("HUB-5/TASKS.md"), &line("HUB-5", more));
+        let mut s = settings(&e);
+        s["projects"] = serde_json::json!([
+            { "id": "p0", "label": "Atlas", "path": dirs[0].to_string_lossy(), "prefixes": ["HUB"], "private": false },
+            { "id": "p1", "label": "Garden", "path": dirs[1].to_string_lossy(), "prefixes": ["HUB"], "private": private },
+        ]);
+        let c = coord(&e, s);
+        c.0.st().open_until = i64::MAX;
+        let s = step(&c, T0);
+        let mut got: Vec<(String, Option<String>)> = s.body.folders.iter().map(|f| (f.sub.clone(), f.project.clone())).collect();
+        got.extend(s.body.missions.iter().map(|m| (format!("root {}", m.id), m.project.as_ref().map(|p| p.value.clone()))));
+        got.sort();
+        got
+    };
+    let all = |h3: Option<&str>, h5: Option<&str>, north: Option<&str>, root: &[(&str, Option<&str>)]| -> Vec<(String, Option<String>)> {
+        let own = |x: &(&str, Option<&str>)| (x.0.to_string(), x.1.map(String::from));
+        [("HUB-3", h3), ("HUB-5", h5), ("NORTH-HUB-07", north)].iter().chain(root).map(own).collect()
+    };
+    let (p0, p1) = (Some("p0"), Some("p1"));
+    let root = line("HUB-1", " project=\"p0\"") + &line("HUB-2", "");
+    assert_eq!(look(&root, "", false), all(p0, p0, None, &[("root HUB-1", p0), ("root HUB-2", p0)]));
+    assert_eq!(look("", " project=\"Atlas\"", false), all(p0, p0, None, &[]), "another folder says it");
+    assert_eq!(look(&root, " project=\"Garden\"", false), all(None, p1, None, &[("root HUB-1", p0), ("root HUB-2", None)]), "they do not agree");
+    assert_eq!(look(&line("HUB-2", ""), " project=\"Atlas\"", false), all(p0, p0, None, &[("root HUB-2", p0)]), "a folder says it to the missions too");
+    assert_eq!(look("", "", false), all(None, None, None, &[]));
+    assert_eq!(look(&root, "", true), all(None, None, None, &[("root HUB-1", p0), ("root HUB-2", None)]), "a private project has these letters");
+}
+
+#[test]
+fn a_mission_of_the_root_loses_the_project_the_folders_no_longer_agree_on() {
+    let e = env();
+    let line = |id: &str, project: &str| format!("<!-- mission id=\"{id}\" status=\"in_progress\" owner=\"claude\"{project} updated=\"2026-12-26T10:00+01:00\" -->\n");
+    let dirs = ["Atlas", "Garden"].map(|n| { let d = e.tmp.path().join(n); fs::create_dir_all(&d).unwrap(); d });
+    put(e.root.join("TASKS.md"), &line("HUB-2", ""));
+    put(e.root.join("HUB-5/TASKS.md"), &line("HUB-5", " project=\"Atlas\""));
+    let mut s = settings(&e);
+    s["projects"] = dirs.iter().enumerate().map(|(i, d)| serde_json::json!({ "id": format!("p{i}"), "label": d.file_name().unwrap().to_string_lossy(), "path": d.to_string_lossy(), "prefixes": ["HUB"], "private": false })).collect();
+    let c = coord(&e, s);
+    c.0.st().open_until = i64::MAX;
+    let mut w = Worker::new(c.0.clone());
+    let of = |s: Snapshot| s.body.missions.iter().find(|m| m.id == "HUB-2").unwrap().project.as_ref().map(|p| p.value.clone());
+    assert_eq!(of(round(&mut w, &c, T0)).as_deref(), Some("p0"));
+    // Only folders change: the list of the root is not read again.
+    put(e.root.join("HUB-6/TASKS.md"), &line("HUB-6", " project=\"Garden\""));
+    assert_eq!(of(round(&mut w, &c, T0 + 60_000)), None);
+    fs::remove_dir_all(e.root.join("HUB-6")).unwrap();
+    assert_eq!(of(round(&mut w, &c, T0 + 120_000)).as_deref(), Some("p0"));
+}
+
+#[test]
+fn a_mission_that_may_be_of_a_private_project_is_given_to_no_other_one() {
+    let line = |id: &str| format!("<!-- mission id=\"{id}\" status=\"in_progress\" owner=\"claude\" updated=\"2026-12-26T10:00+01:00\" -->\n");
+    // By its letters, then by its name alone.
+    for (label, prefixes) in [("Hush", vec!["SHOP-APP"]), ("Shop app", vec![])] {
+        let e = env();
+        let dirs = ["Shop", "Hush"].map(|n| { let d = e.tmp.path().join(n); fs::create_dir_all(&d).unwrap(); d.to_string_lossy().into_owned() });
+        put(e.root.join("TASKS.md"), &(line("SHOP-3") + &line("SHOP-APP-8")));
+        for id in ["SHOP-4", "SHOP-APP-9"] {
+            put(e.root.join(id).join("TASKS.md"), &line(id));
+        }
+        let mut s = settings(&e);
+        s["projects"] = serde_json::json!([
+            { "id": "p0", "label": "Shop", "path": dirs[0], "prefixes": ["SHOP"], "private": false },
+            { "id": "p1", "label": label, "path": dirs[1], "prefixes": prefixes, "private": true } ]);
+        let c = coord(&e, s);
+        c.0.st().open_until = i64::MAX;
+        let b = step(&c, T0).body;
+        let lines = ["SHOP-3", "SHOP-APP-8"].map(|id| b.missions.iter().find(|m| m.id == id).unwrap().project.as_ref().map(|p| p.value.as_str()));
+        let folders = ["SHOP-4", "SHOP-APP-9"].map(|id| b.folders.iter().find(|f| f.info.id == id).unwrap().project.as_deref());
+        assert_eq!((lines, folders), ([Some("p0"), None], [Some("p0"), None]), "{label}");
+    }
+}
+
+#[test]
 fn a_project_that_was_not_added_is_never_read() {
     let e = env();
     let other = project(&e, "Elsewhere", "");

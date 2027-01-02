@@ -1,13 +1,17 @@
 //! Words looked for in the coordination documents. They are written in French, so most patterns are French too; a smaller
 //! set reads English, and says nothing whenever a sentence leaves a doubt.
 use regex::Regex;
+use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// Longest line the patterns look at: keeps a 1 MB line cheap.
 pub const MAX_LINE: usize = 20_000;
 
 struct W {
+    /// What is written as an identifier, in a sentence: `names` tells which ones are.
     id: Regex,
+    /// A whole one, as a line of a mission may give it.
+    code: Regex,
     /// A negation and nothing else.
     no: Regex,
     /// Under a condition, undone, in part, or a question: nothing can be said.
@@ -81,7 +85,8 @@ fn w() -> &'static W {
         let when = r"(?:(?:depuis )?(?:hier|le \d{1,2}(?:er)?(?: (?:janvier|février|mars|avril|mai|juin|juillet|août|septembre|octobre|novembre|décembre))?(?: \d{4})?)|aujourd['’]hui|ensuite|à \d\S*(?: h(?: \d\d)?)?|par \S+|avec l['’]accord \S+|faite?|effectuée?|réalisée?)";
         let undone = format!(r"^[ |—–-]*(?:(?:puis|ensuite|finalement|mais),? )?(?:non|pas encore|faux|{{UNDONE}}(?: {when}){{0,4}})(?: ?[.,;!)|]| ?$)");
         W {
-            id: Regex::new(r"\b[A-Z]{2,6}-\d{1,4}(?:\.\d{1,2})?(?: [A-Z]\b)?").unwrap(),
+            id: Regex::new(r"\b(?:\p{Lu}[\p{Lu}\d]*-)+\d{1,4}(?:\.\d{1,2})?(?: [A-Z]\b)?").unwrap(),
+            code: Regex::new(r"^[A-Z][A-Z\d]+(?:-[A-Z][A-Z\d]+)*-\d{1,4}(?:\.\d{1,2})?(?: [A-Z])?$").unwrap(),
             no: re("^{NO}$"),
             doubt: re(&doubt.join("|")),
             later: re(r"\bêtre (?:\S+ )?{IN}|\b(?:sera|seront|serait|seraient|soit|soient) (?:\S+ ){0,2}(?:{IN}|en service\b)|\bà {IN}|\b{IN} (?:demain|bientôt|prochainement|plus tard)\b|\binstallation{MID}(?:prévue|planifiée|envisagée|à faire|à venir|demain)\b|\bà installer\b|\b(?:re)?(?:mise|mettre) en service\b"),
@@ -133,39 +138,73 @@ pub fn bound(s: &str) -> &str {
     &s[..n]
 }
 
-/// Mission ids of `s`, first appearance order, no duplicates.
-pub fn mission_ids(s: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for m in w().id.find_iter(bound(s)) {
-        if !out.iter().any(|x| x == m.as_str()) {
-            out.push(m.as_str().to_string());
-        }
-    }
-    out
+/// Something written as an identifier in a text.
+struct Name<'a> {
+    at: usize,
+    said: &'a str,
+    /// It is one. If not, it is a name all the same, and what is said there is about that.
+    sure: bool,
 }
 
-pub fn id_at_start(s: &str) -> Option<String> {
-    w().id.find(bound(s)).filter(|m| m.start() == 0).map(|m| m.as_str().to_string())
+/// The identifiers of a text, each read as a whole: `ATL-3` is not in `HUB-ATL-3`. Words of two to six letters, or else the system in "done
+/// on WINDOWS-11" would be a mission, and so would `MP3-12`. Any words when they are in `known`: the letters of the projects in the settings,
+/// and what is before the number in the identifiers that the lines of the missions give. The name of a file is none: `REPORT-ATL-3.md`.
+fn names<'a>(s: &'a str, known: &'a HashSet<String>) -> impl Iterator<Item = Name<'a>> {
+    let s = bound(s);
+    w().id.find_iter(s).filter_map(move |m| {
+        let all = letters(m.as_str())?;
+        let first = all.split('-').next()?;
+        let (several, short) = (first != all, all.split('-').all(|w| (2..=6).contains(&w.len()) && w.bytes().all(|b| b.is_ascii_uppercase())));
+        let file = several && s[m.end()..].strip_prefix('.').is_some_and(|r| r.starts_with(|c: char| c.is_ascii_alphabetic()));
+        let sure = known.contains(all) || !file && (short || known.contains(first));
+        (sure || several && !file).then_some(Name { at: m.start(), said: m.as_str(), sure })
+    })
+}
+/// `ATL-10.2` for `ATL-10.2 A`.
+pub fn base_of(id: &str) -> &str {
+    id.split(' ').next().unwrap_or(id)
+}
+
+/// `HUB-ATL` for `HUB-ATL-10.2 A`: what is before the number.
+pub fn letters(id: &str) -> Option<&str> {
+    base_of(id).rsplit_once('-').map(|x| x.0)
+}
+
+/// The identifier a text begins with. `known`: as in `names`.
+pub fn id_at_start(s: &str, known: &HashSet<String>) -> Option<String> {
+    names(s, known).next().filter(|n| n.at == 0 && n.sure).map(|n| n.said.to_string())
+}
+
+/// A whole identifier as people write them, whatever its words: `ATL-10.2 A`, `HUB-ATL-3`, `WORKSHOP-04`, `KIT2-01`. A word begins with a letter.
+pub fn is_code(s: &str) -> bool {
+    s.len() <= super::made::MAX_ID && w().code.is_match(s)
 }
 
 /// A whole mission id, of either form: `ATL-10.2 A`, or `atlas-004` as the app gives them.
 pub fn is_id(s: &str) -> bool {
-    id_at_start(s).is_some_and(|x| x == s) || super::made::split_id(s).is_some()
+    is_code(s) || super::made::split_id(s).is_some()
 }
 
 /// The ids of a list, of either form.
 pub fn all_ids(s: &str) -> Vec<String> {
-    let mut out = mission_ids(s);
-    for x in bound(s).split([',', ';', ' ']).map(str::trim).filter(|x| super::made::split_id(x).is_some()) {
-        if !out.iter().any(|o| o == x) {
+    let none = HashSet::new();
+    let mut out: Vec<String> = Vec::new();
+    for n in names(s, &none).filter(|n| n.sure) {
+        if !out.iter().any(|o| o == n.said) {
+            out.push(n.said.to_string());
+        }
+    }
+    for x in bound(s).split([',', ';', ' ']).map(str::trim).filter(|x| is_id(x)) {
+        if !out.iter().any(|o| o == x || base_of(o) == x) {
             out.push(x.to_string());
         }
     }
     out
 }
 
-pub fn first_id(s: &str) -> Option<String> {
-    w().id.find(bound(s)).map(|m| m.as_str().to_string())
+/// The first identifier of a text. `known`: as in `names`.
+pub fn first_id(s: &str, known: &HashSet<String>) -> Option<String> {
+    names(s, known).find(|n| n.sure).map(|n| n.said.to_string())
 }
 
 /// "Voir REVIEW.md": the report a mission points to.
@@ -264,7 +303,7 @@ fn split(line: &str) -> Vec<Sentence> {
         if q[i] && (3..24).contains(&(end - i)) {
             let inner: String = cs[i + 1..end - 1].iter().collect();
             let inner = inner.trim();
-            if id_at_start(inner).is_some_and(|id| id == inner) || w().no.is_match(inner) {
+            if is_code(inner) || w().no.is_match(inner) {
                 said[i + 1..end - 1].copy_from_slice(&cs[i + 1..end - 1]);
             }
         }
@@ -391,22 +430,29 @@ fn installed_en(said: &str) -> Option<bool> {
 }
 
 /// "Installed or not" of a line, sentence by sentence: `(mission id, true = installed)`.
-/// A sentence naming two missions, or one that is not clear, is left out.
-pub fn installed(line: &str) -> Vec<(String, bool)> {
+/// A sentence naming two missions, or one that is not clear, is left out. `known`: as in `names`.
+pub fn installed(line: &str, known: &HashSet<String>) -> Vec<(String, bool)> {
     let ss = split(line);
     // Words without any name are about the first mission of the line, as long as no sentence or cell begins with another one:
     // then nothing says which one they are about.
-    let first = ss.iter().find_map(|s| first_id(&s.said));
+    let first = ss.iter().find_map(|s| first_id(&s.said, known));
     let mut about = first.clone();
     let mut out: Vec<(String, bool)> = Vec::new();
     for (i, s) in ss.iter().enumerate() {
-        if let Some(head) = id_at_start(s.said.trim_start_matches(|c: char| !c.is_alphanumeric())) {
-            about = first.clone().filter(|f| *f == head);
+        if let Some(head) = names(s.said.trim_start_matches(|c: char| !c.is_alphanumeric()), known).next().filter(|n| n.at == 0) {
+            about = first.clone().filter(|f| *f == head.said);
         }
-        let ids = mission_ids(&s.said);
+        let (mut ids, mut other) = (Vec::new(), false);
+        for n in names(&s.said, known) {
+            other |= !n.sure;
+            if n.sure && !ids.contains(&n.said) {
+                ids.push(n.said);
+            }
+        }
         let subject = match ids.as_slice() {
+            _ if other => None, // a name nobody gives to a mission
             [] => about.clone(),
-            [one] => Some(one.clone()),
+            [one] => Some(one.to_string()),
             _ => None,
         };
         let Some(subject) = subject else { continue };
@@ -417,7 +463,7 @@ pub fn installed(line: &str) -> Vec<(String, bool)> {
         }
         let Some(yes) = install_state(&s.said).settled().or_else(|| installed_en(&s.said)) else { continue };
         // A mission named only inside a longer quotation: the sentence may be about it.
-        if ids.is_empty() && mission_ids(&s.text).iter().any(|x| *x != subject) {
+        if ids.is_empty() && names(&s.text, known).any(|n| n.said != subject) {
             continue;
         }
         out.push((subject, yes));
@@ -461,6 +507,51 @@ mod tests {
         v.iter().map(|(a, b)| (a.to_string(), *b)).collect()
     }
 
+    fn said_of(line: &str) -> Vec<(String, bool)> {
+        installed(line, &HashSet::new())
+    }
+
+    #[test]
+    fn an_identifier_of_several_words_is_read_as_a_whole() {
+        let known: HashSet<String> = ["PLATFORM-ATL", "WORKSHOP", "KIT2"].map(String::from).into();
+        let with = |l: &str| installed(l, &known);
+        all(&[
+            ("HUB-ATL-06 installé.", vec![("HUB-ATL-06", true)]),
+            ("ATL-06 prêt. HUB-ATL-06 installé.", vec![("HUB-ATL-06", true)]),
+            ("« HUB-ATL-06 » installé. ATL-06 non installé.", vec![("HUB-ATL-06", true), ("ATL-06", false)]),
+            ("Paquet pré-ATL-06 installé.", vec![("ATL-06", true)]),
+            // The system of a PC is no mission, and the name of a file neither.
+            ("ATL-06 installé sur WINDOWS-11.", vec![("ATL-06", true)]),
+            ("ATL-06 installé sur KIT2-12.", vec![("ATL-06", true)]),
+            ("ATL-06 installé, voir REPORT-ATL-06.md et SUMMARY-ATL-07.md.", vec![("ATL-06", true)]),
+            // A name no mission has: it is not about `ATL-06`, nor about the mission before it.
+            ("PLATFORM-ATL-06 installé.", vec![]),
+            ("ATL-07 prêt. PLATFORM-ATL-06 installé.", vec![]),
+            ("ATL-07 prêt. PLATFORM-ATL-06 relu. Installé.", vec![]),
+            ("ÉTÉ-ATL-06 installé. V2-ATL-06 installé.", vec![]),
+        ]);
+        assert_eq!(with("ATL-07 prêt. PLATFORM-ATL-06 installé."), io(&[("PLATFORM-ATL-06", true)]));
+        assert_eq!(with("ATL-07 et WORKSHOP-04 B installés."), io(&[]), "two are named");
+        // A semicolon ends a sentence: the same answer as for short words.
+        assert_eq!(with("ATL-07 relu ; HUB-04 B installé."), io(&[("HUB-04 B", true)]));
+        assert_eq!(with("ATL-07 relu ; WORKSHOP-04 B installé."), io(&[("WORKSHOP-04 B", true)]));
+        assert_eq!(with("ATL-07 relu. WORKSHOP-04 B installé. WORKSHOP-05 non installé."), io(&[("WORKSHOP-04 B", true), ("WORKSHOP-05", false)]));
+        // Letters with a digit, and the first word alone, for those who have them in the settings.
+        assert_eq!(with("KIT2-12 installé. KIT2-ATL-06 non installé. MP3-12 relu."), io(&[("KIT2-12", true), ("KIT2-ATL-06", false)]));
+        assert_eq!(with("KIT2-12 installé, voir KIT2-NOTES-06.md."), io(&[("KIT2-12", true)]));
+    }
+
+    #[test]
+    fn any_words_in_an_identifier_that_is_given() {
+        for good in ["ATL-3", "HUB-ATL-06", "WORKSHOP-04", "PLATFORM-ATL-10.2 B", "KIT2-01", "HUB-V2-3", "atlas-004"] {
+            assert!(is_id(good), "{good}");
+        }
+        for bad in ["", "ATL", "HUB-ATL", "-ATL-3", "HUB--3", "H-3", "Hub-3", "HUB-3-", "HUB 3", "2KIT-3", "HUB-2-3", "KIT2", "ATL-3 AB", "ATL-3, ATL-4", &format!("{}-3", "A".repeat(39))] {
+            assert!(!is_id(bad), "{bad}");
+        }
+        assert_eq!(all_ids("HUB-ATL-3, ATL-10 A; WORKSHOP-04 atlas-002 KIT2-1 ATL-3"), ["HUB-ATL-3", "ATL-10 A", "ATL-3", "WORKSHOP-04", "atlas-002", "KIT2-1"]);
+    }
+
     // Series ported from the throwaway trial: the first one was used to tune the rule, the second one never.
     #[test]
     fn installed_rule_reads_the_tuned_series() {
@@ -493,7 +584,7 @@ mod tests {
         let (mut good, mut silent, mut wrong) = (0, 0, 0);
         for (line, exp) in &t {
             let exp = io(exp);
-            let got = installed(line);
+            let got = said_of(line);
             if got == exp {
                 good += 1;
             } else if got.iter().all(|x| exp.contains(x)) {
@@ -534,7 +625,7 @@ mod tests {
         let (mut good, mut silent, mut wrong) = (0, 0, 0);
         for (line, exp) in &t {
             let exp = io(exp);
-            let got = installed(line);
+            let got = said_of(line);
             if got == exp { good += 1 } else if got.iter().all(|x| exp.contains(x)) { silent += 1 } else { wrong += 1 }
         }
         // The trial gave 10 right, 5 left out, 5 wrong on this series.
@@ -580,18 +671,18 @@ mod tests {
     fn words_quoted_from_another_text_are_not_a_statement() {
         // Seen for real: this very sentence made a mission look not installed, against every other document.
         let line = "- ATL-17 | installé le 22 décembre avec l'accord du propriétaire. Remplace la mention « non installé » ci-dessus.";
-        assert_eq!(installed(line), io(&[("ATL-17", true)]));
+        assert_eq!(installed(line, &HashSet::new()), io(&[("ATL-17", true)]));
         for quoted in ["« non installé »", "“non installé”", "\"non installé\"", "« pas installé. Attend un accord »"] {
-            assert_eq!(installed(&format!("ATL-17 : la note {quoted} est périmée.")), vec![], "{quoted}");
+            assert_eq!(installed(&format!("ATL-17 : la note {quoted} est périmée."), &HashSet::new()), vec![], "{quoted}");
         }
         // The name of a mission may be quoted, and a lone quote mark hides nothing.
-        assert_eq!(installed("« ATL-18 » installé hier."), io(&[("ATL-18", true)]));
-        assert_eq!(installed("ATL-18, écran de 27\" : non installé."), io(&[("ATL-18", false)]));
+        assert_eq!(installed("« ATL-18 » installé hier.", &HashSet::new()), io(&[("ATL-18", true)]));
+        assert_eq!(installed("ATL-18, écran de 27\" : non installé.", &HashSet::new()), io(&[("ATL-18", false)]));
         assert_eq!(deduce_status("prêt. Remplace la mention « annulé ».", false).unwrap().0, "ready");
     }
 
     fn all(lines: &[(&str, Vec<(&str, bool)>)]) {
-        let wrong: Vec<String> = lines.iter().filter(|(l, e)| installed(l) != io(e)).map(|(l, e)| format!("{l}\n   got {:?}, expected {e:?}", installed(l))).collect();
+        let wrong: Vec<String> = lines.iter().filter(|(l, e)| said_of(l) != io(e)).map(|(l, e)| format!("{l}\n   got {:?}, expected {e:?}", said_of(l))).collect();
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
@@ -727,10 +818,10 @@ mod tests {
     fn a_lone_quotation_mark_never_stops_the_reading() {
         for mark in ["«", "»", "‹", "›", "“", "”", "„", "\"", "'", "‘", "’", "`"] {
             for line in [format!("{mark} ATL-7 installé"), format!("ATL-7 installé {mark}"), format!("ATL-7 installé. {mark}"), format!("{mark}"), format!("{mark}{mark}"), format!("ATL-7 {mark}{mark} installé"), format!("{mark} "), format!("- {mark}\n")] {
-                let _ = (installed(&line), sentences(&line), deduce_status(&line, false));
+                let _ = (installed(&line, &HashSet::new()), sentences(&line), deduce_status(&line, false));
             }
         }
-        assert_eq!(installed("ATL-7 installé «"), io(&[("ATL-7", true)]), "nothing is quoted");
+        assert_eq!(installed("ATL-7 installé «", &HashSet::new()), io(&[("ATL-7", true)]), "nothing is quoted");
     }
 
     #[test]

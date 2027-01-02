@@ -34,8 +34,8 @@ export function ownerNote(s) {
   return String(s ?? '').replace(INVISIBLE, '').replace(/\r\n?|[\u2028\u2029]/g, '\n').replace(/[^\S\n]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim().slice(0, 500);
 }
 
-// `HUB-12`, or the identifier this app gives: the project, then a number (`my-project-004`).
-const ID = /^([A-Z]{2,6}-\d{1,4}(\.\d{1,2})?( [A-Z])?|(?=.{5,40}$)[a-z0-9]+(-[a-z0-9]+)*-\d{3,4})$/;
+// `HUB-12`, of several words too (`BIG-HUB-12`), or the identifier this app gives: the project, then a number (`my-project-004`).
+const ID = /^((?=.{4,40}$)[A-Z][A-Z\d]+(-[A-Z][A-Z\d]+)*-\d{1,4}(\.\d{1,2})?( [A-Z])?|(?=.{5,40}$)[a-z0-9]+(-[a-z0-9]+)*-\d{3,4})$/;
 const DOC_LINE = /^([\w .-]{1,80}):(\d+)$/;
 
 /** A word of ours for a code found in a document; never a property every object has. */

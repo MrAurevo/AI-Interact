@@ -5,7 +5,7 @@
 //! The meaning of the documents is in `memcore_core::coord::folder`.
 use super::*;
 use memcore_core::coord::folder::Coordination;
-use memcore_core::coord::made::{project_of, Made};
+use memcore_core::coord::made::{project_of, shared_by, Made};
 use memcore_core::coord::privacy::Found;
 
 pub const FOLDER: &str = "AI-Coordination";
@@ -274,6 +274,22 @@ impl Folders {
             beat();
         }
         (self.list, self.places, self.spots) = (list, places, spots);
+    }
+}
+
+impl Folders {
+    /// Right after `scan`: the missions and the folders of the root that name no project, and whose letters several projects have. The others
+    /// may say which one, and all of them count together: the same answer for a mission and for a folder.
+    pub(super) fn share_letters(&mut self, missions: &mut [Mission], s: &Settings) {
+        let at_root = |f: &&FolderDto| f.base == "coordination";
+        let named = self.list.iter().filter(at_root).filter_map(|f| {
+            let name = f.info.project_name.as_deref().filter(|n| !n.trim().is_empty())?;
+            Some((f.info.id.clone(), project_named(&s.projects, name).map_or(name, |p| p.id.as_str()).to_string()))
+        });
+        let shared = docs::share_letters(missions, &s.projects, &named.collect::<Vec<_>>());
+        for f in self.list.iter_mut().filter(|f| f.base == "coordination" && f.project.is_none() && f.info.project_name.as_deref().is_none_or(|n| n.trim().is_empty())) {
+            f.project = shared_by(&shared, &s.projects, &f.info.id).cloned();
+        }
     }
 }
 

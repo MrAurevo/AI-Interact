@@ -3,11 +3,14 @@
 //! `<data>/coordination-made.json`. Nothing is written in a project, and the next mission is never started from here.
 use super::folders::{listing, plain_dir, FileDto, FolderDto, Folders, PlaceDto, FOLDER};
 use super::made::{file_texts, has_disk, is_held, place_of, project_for};
+use super::live_teams::{self, Sheet};
 use super::*;
 use memcore_core::coord::folder::{fill, key_of, may_be_same};
 use memcore_core::coord::made::{base_of, id_for, split_id, Helper, Made, Mate, Over, Store, MAX_MADE};
-use memcore_core::coord::next::{end_of, highest_like, next_id, same_letters, Card, End, Link, Opened, Row};
+use memcore_core::coord::next::{continued, end_of, highest_like, jobs_of, line_of, next_id, same_letters, Card, Continued, End, Link, Opened, Row};
 use memcore_core::coord::own;
+use memcore_core::coord::team::Sought;
+use memcore_core::talks::{is_session_id, Ai};
 
 /// A mission found in the files of one that waits: in the files of this tile, with its identifier when they give one.
 pub(super) struct Begun {
@@ -54,8 +57,8 @@ fn cards_of(folders: &[FolderDto], missions: &[Mission], store: &Store, s: &Sett
     let apart = |a: Option<&str>, b: Option<&str>| a.is_some() && b.is_some() && a != b;
     let cfg = |id: Option<&str>| s.projects.iter().find(|p| Some(p.id.as_str()) == id);
     let card = |key: String, id: &str, p: Option<&ProjectCfg>, private: bool, end: End| Card {
-        key, id: id.to_string(), project: p.map(|p| p.id.clone()), project_path: p.map(|p| p.path.clone()).unwrap_or_default(), private: p.map_or(private, |p| p.private),
-        title: String::new(), level: String::new(), members: Vec::new(), done: 0, total: 0, end,
+        key, id: id.to_string(), project: p.map(|p| p.id.clone()), project_path: p.map(|p| p.path.clone()).unwrap_or_default(), named: String::new(), private: p.map_or(private, |p| p.private),
+        title: String::new(), level: String::new(), members: Vec::new(), done: 0, total: 0, end, begun: false,
     };
     // The tile of a card, when it was made here.
     let tile = |id: &str, p: Option<&str>| store.list.iter().find(|m| !m.is_own() && same_id(&m.id, id) && !apart(project_for(m, &s.projects).map(|p| p.id.as_str()), p));
@@ -82,6 +85,8 @@ fn cards_of(folders: &[FolderDto], missions: &[Mission], store: &Store, s: &Sett
         let said = info.members.iter().map(|m| Mate { name: m.name.clone(), role: m.role.clone().unwrap_or_default(), lead: m.lead, agents: m.agents.iter().map(|a| Helper { name: a.name.clone(), about: a.about.clone() }).collect() }).collect::<Vec<_>>();
         let c = card(key, &f.info.id, p, made.is_some_and(|m| m.private), end);
         out.push(Card {
+            named: f.info.project_name.clone().filter(|_| p.is_none()).unwrap_or_default(),
+            begun: !matches!(f.info.state, "assigned" | "waiting" | "ready"),
             title: f.info.title.clone().unwrap_or_default(),
             level: info.level.map(String::from).or_else(|| made.map(|m| m.level.clone())).unwrap_or_default(),
             members: if said.is_empty() { made.map(|m| m.members.clone()).unwrap_or_default() } else { said },
@@ -110,6 +115,8 @@ fn cards_of(folders: &[FolderDto], missions: &[Mission], store: &Store, s: &Sett
         let lead = m.owner.as_ref().map(|o| o.value.clone()).filter(|n| !n.trim().is_empty() && !is_owner(n));
         let team = made.map(|m| &m.members).or(before.map(|l| &l.members)).or(kept.map(|r| &r.members)).cloned().unwrap_or_default();
         out.push(Card {
+            named: m.project.as_ref().filter(|_| p.is_none()).map(|n| n.value.clone()).unwrap_or_default(),
+            begun: !matches!(m.status.value.as_str(), "planned" | "ready"),
             title: m.title.as_ref().map(|t| t.value.clone()).unwrap_or_default(),
             level: made.map(|m| &m.level).or(before.map(|l| &l.level)).or(kept.map(|r| &r.level)).cloned().unwrap_or_default(),
             members: with_lead(team, lead.as_deref()),
@@ -118,8 +125,33 @@ fn cards_of(folders: &[FolderDto], missions: &[Mission], store: &Store, s: &Sett
             ..card(key, &m.id, p, made.is_some_and(|m| m.private), end)
         });
     }
+    // Nothing was written for these: their message may not even be given yet.
     for m in store.list.iter().filter(|m| !m.found && !shown.contains(m.key.as_str())) {
         out.push(Card { title: m.title.clone(), level: m.level.clone(), members: m.members.clone(), ..card(format!("c:{}", m.key), &m.id, project_for(m, &s.projects), m.private, End::Open) });
+    }
+    out
+}
+
+/// The cards that are not closed, for the conversation behind each one (`coord_live.rs`): those of the missions at work, and those that wait
+/// for the next one.
+pub(super) fn sheets(folders: &[FolderDto], missions: &[Mission], store: &Store, s: &Settings) -> Vec<Sheet> {
+    let mut homes: HashMap<String, Vec<String>> = HashMap::new();
+    let mut out = Vec::new();
+    for c in cards_of(folders, missions, store, s) {
+        let choice = store.follow.row(&c.key).map_or("", |r| r.choice.as_str());
+        let open = matches!(c.end, End::Open | End::Unsure) && choice != "close";
+        if !open && !(c.end == End::Finished && matches!(choice, "ask" | "wait")) {
+            continue;
+        }
+        let p = s.projects.iter().find(|p| Some(&p.id) == c.project.as_ref());
+        let apart = |m: &Made| c.project.is_some() && project_for(m, &s.projects).is_some_and(|p| Some(&p.id) != c.project.as_ref());
+        let made = tile_of(&c.key, store).or_else(|| store.list.iter().find(|m| !m.is_own() && same_id(&m.id, &c.id) && !apart(m)));
+        let folder = if c.project_path.is_empty() { made.map(|m| m.folder.clone()).unwrap_or_default() } else { c.project_path.clone() };
+        let home = homes.entry(folder).or_insert_with_key(|f| resolve_dir(f).map(|d| comps(&d)).unwrap_or_default()).clone();
+        let talk = made.map(|m| &m.draft["talk"]).and_then(|t| Some((Ai::named(t["ai"].as_str()?)?, t["id"].as_str().filter(|i| is_session_id(i))?.to_string())));
+        let line = line_of(&c).map(|l| live_teams::key_of("line", &l)).unwrap_or_default();
+        let sought = Sought { home: Some(home.join("\0")).filter(|h| !h.is_empty()), names: p.map(|p| p.label.clone()).into_iter().chain(home.last().cloned()).collect(), jobs: jobs_of(&c.members) };
+        out.push(Sheet { line, key: c.key, private: c.private, home, sought, talk, open });
     }
     out
 }
@@ -236,6 +268,11 @@ impl Shared {
         self.made().follow.rows.iter().map(show).collect()
     }
 
+    /// For the page: the missions that are not over while another one goes on with their work.
+    pub(super) fn continued_list(&self, body: &Body, s: &Settings) -> Vec<Continued> {
+        continued(&cards_of(&body.folders, &body.missions, &self.made(), s))
+    }
+
     /// Each mission that took the place of another one says which.
     pub(super) fn say_after(&self, body: &mut Body) {
         let store = self.made();
@@ -267,6 +304,16 @@ impl Shared {
             r.project = project_of_row(r, &s.projects).map(|p| p.id.clone());
         }
         let cards = cards_of(&read.list, missions, &store, s);
+        // Nobody knew its project, and now its documents or the other ones say it: the next mission is looked for there.
+        for r in store.follow.rows.iter_mut().filter(|r| r.project.is_none() && r.project_path.is_empty()) {
+            if let Some(c) = cards.iter().find(|c| c.key == r.key && c.project.is_some()) {
+                (r.project, r.project_path, r.private) = (c.project.clone(), c.project_path.clone(), r.private || c.private);
+                r.named.clear();
+                if r.private {
+                    r.title.clear();
+                }
+            }
+        }
         let late: Vec<Row> = store.follow.rows.iter().filter(|r| r.choice == "wait" && r.unread).cloned().collect();
         for mut r in late {
             know(&mut r, &cards, &read.places, &store, s);
@@ -403,6 +450,11 @@ impl Coord {
         };
         let project = project_of_row(&r, &s.projects);
         r.project = project.map(|p| p.id.clone());
+        if choice == "close" {
+            r.apart.clear();
+        } else if store.follow.row(key).is_none_or(|x| x.choice == "close") {
+            r.take_back(&cards, &store.follow.links);
+        }
         (r.choice, r.since_ms) = (choice.into(), now_ms());
         (r.known, r.left, r.unread) = (Vec::new(), Vec::new(), false);
         let texts = if choice == "wait" { know(&mut r, &cards, &places, &store, &s) } else { Vec::new() };

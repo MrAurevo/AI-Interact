@@ -64,6 +64,13 @@ few weeks.
   to get their title, date, folder and where they were started, never what was said, and changes none. Nothing is listed for a forbidden folder,
   and the conversations of a private project are neither listed nor opened. Opening happens on your click only, through the links of the Claude
   and Codex apps or `claude --desktop --resume <id>`, with the program found outside the project. Nothing is sent to an AI for you.
+- **Teams at work** (Coordination view): to find them, the app reads the session files and transcripts of Claude and Codex for session names (for
+  a sub-agent, its name or short label, which is not kept), numbers of steps, states and dates, never the text of a step, a message or a prompt.
+  Nothing is listed for a forbidden folder, and the team of a private project is shown without its name, folder or conversation names.
+  `coordination-teams.json` keeps your choices (teams followed or ignored, their members and who leads, names you gave, the conversation picked
+  for a card), conversations being stored as keys. Following a team also adds its folder to the projects in `coordination.json`, which the view
+  then reads like any project you listed; a private, forbidden or missing folder is never added. Opening one from a card happens on your click and sends nothing. Like the rest of the view,
+  none of this is served in browser mode.
 - **External tools** (Tools page) are declared only in the app's own settings, never read from a scanned
   project. They are started directly, without a shell, with a time limit, and can be stopped (the whole
   process tree is ended). Their reports are written only under `%LOCALAPPDATA%\AI-Interact\reports\`.
